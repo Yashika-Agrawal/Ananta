@@ -1,48 +1,58 @@
 # Destination Asset Guide (`public/assets/` & `public/audio/vo/`)
 
-Ananta automatically detects and loads art assets placed in `public/assets/<destination>/` and optional voice-over audio in `public/audio/vo/`.
+Ananta reads `public/assets/<destination>/layers.json` first as the source of truth.
+When `layers.json` is present, the layered full-frame stack powers the docked story scene (`DepthScene.tsx`) and `cropped_sprite_for_ocean_view` (`island-far.png`) powers the distant ocean billboard (`destinationLandmarks.ts`). Legacy `scene.png` / `depth.png` / `figure.png` / `fg-mist.png` files are ignored when `layers.json` exists.
 
-When assets are not yet supplied, Ananta renders a clearly flagged temporary silhouette (`TEMPORARY ASSET`) and runs silently with subtitles.
+If `layers.json` and fallback assets are absent, Ananta renders a clearly flagged `TEMPORARY ASSET` silhouette.
 
 ---
 
-## 1. Dhruva Destination — `public/assets/dhruva/`
+## 1. Layered Format — `public/assets/dhruva/`
 
-The same folder powers **both** the distant landmark emerging from the ocean mist (`destinationLandmarks.ts`) and the interactive story scene (`DepthScene.tsx`).
+All `*-layer.png`, `plate.png`, and `fg-canopy.png` files are **full-frame** at the exact same pixel dimensions (`frameSize`, e.g. `2752 × 1536`) so they stack and align with zero manual offsets.
 
-You can supply **either** the 3D mesh (`island.glb`), **or** the 2.5D layered files (`scene.png` + optional `depth.png`, `figure.png`, `fg-mist.png`), **or both**.
+### `layers.json` Schema
 
-| Filename | Format | Recommended Size | Purpose | Required? |
-| --- | --- | --- | --- | --- |
-| `island.glb` | Binary glTF 2.0 (`.glb`) | Under **4 MB**, < 50k triangles, embedded WebP/PNG textures (max 2048px) | Static 3D sanctuary/forest shore mesh rendered in the ocean and inside `DepthScene` with subtle idle motion. | Optional (if omitted, falls back to 2.5D or temporary silhouette) |
-| `scene.png` | PNG (sRGB) | **1920 × 1080** (16:9) or **2048 × 1152** | Painted/illustrated background environment (Madhuvana night forest / Yamuna bank in deep indigo with warm lamp contrast). | Optional (primary 2.5D layer) |
-| `depth.png` | Grayscale PNG (8-bit) | Exact same dimensions as `scene.png` (e.g. **1920 × 1080**) | Displacement map for 2.5D parallax: **white = closest to camera**, **black = farthest background**. | Optional (enhances `scene.png` with 3D depth) |
-| `figure.png` | Transparent PNG (RGBA) | **1024 × 1340** (trimmed portrait with clean alpha) | Illustrated cutout of young Dhruva placed in front of `scene.png` with subtle breathing motion and forward movement in Beat 1. | Optional |
-| `fg-mist.png` | Transparent PNG (RGBA) | **1920 × 1080** | Soft translucent night mist / foliage vignette layered in front of the figure; clears dynamically in Beat 2 as the visitor moves the lantern. | Optional |
+```json
+{
+  "frameSize": [2752, 1536],
+  "layers_back_to_front": [
+    { "file": "plate.png", "suggestedDepth": 0.0 },
+    { "file": "island-layer.png", "suggestedDepth": 0.15 },
+    { "file": "figure-layer.png", "suggestedDepth": 0.82 },
+    { "file": "fg-canopy.png", "suggestedDepth": 1.0 }
+  ],
+  "cropped_sprite_for_ocean_view": {
+    "file": "island-far.png",
+    "cropBoxIn2xPx": { "x": 379, "y": 403, "w": 1149, "h": 563 }
+  },
+  "star3D": {
+    "normalized": [0.192, 0.138]
+  }
+}
+```
 
-### How to Produce & Cut Each File
+### Files in `public/assets/dhruva/`
 
-1. **`scene.png` (2.5D painted backdrop)**
-   - Paint or generate at `1920 × 1080` in deep indigo night tones (`#061124` – `#142642`) with restrained warm lamp-lit highlights (`#e6b87a`) so it matches the ocean's palette.
-   - Keep the central foreground clear so `figure.png` sits naturally on the path/bank.
-2. **`depth.png` (grayscale depth map)**
-   - Generate from `scene.png` using Depth Anything V2, MiDaS, or manual radial/layered gradients in Photoshop/Procreate.
-   - Apply a slight Gaussian blur (6–12px) so displaced vertices stay smooth without jagged spikes.
-   - Verify convention: closer foreground objects = lighter gray/white; distant sky/trees = dark gray/black.
-3. **`figure.png` (transparent character cutout)**
-   - Paint on a transparent background (no ground shadow baked as a hard rectangle).
-   - Match the ambient lighting (cool indigo rim light from the sky + subtle warm highlight on one side).
-   - Export as PNG-24 with alpha, keeping feet near the bottom edge (leave ~5% bottom padding).
-4. **`fg-mist.png` (foreground mist veil)**
-   - Soft airbrushed indigo-teal clouds (`rgba(150, 185, 205, 0.45)`) fading to 0% alpha around the edges.
-5. **`island.glb` (optional 3D landmark mesh)**
-   - Export from Blender as **glTF Binary (`.glb`)** with `+Y Up`, transforms applied, origin near the waterline (`Y = 0`), and textures packed inside the `.glb`.
+| Filename | Format & Size | Role |
+| --- | --- | --- |
+| `layers.json` | JSON | Source of truth declaring frame size, back-to-front layer stack, depths, ocean sprite, and 3D star coordinates. |
+| `plate.png` | PNG (sRGB), `2752 × 1536` | Background sky & water plate (island, figure, and baked pole star removed). Depth `0.0`. |
+| `island-layer.png` | Transparent PNG (RGBA), `2752 × 1536` | Distant misty island cutout aligned in full frame. Depth `0.15`. |
+| `figure-layer.png` | Transparent PNG (RGBA), `2752 × 1536` | Seated figure of young Dhruva aligned in full frame; receives subtle idle breathing (`scaleY ±0.6%`). Depth `0.82`. |
+| `fg-canopy.png` | Transparent PNG (RGBA), `2752 × 1536` | Foreground banyan tree, roots, bank, and diya with transparent sky holes. Depth `1.0`. |
+| `island-far.png` | Transparent PNG (RGBA), `1149 × 563` | Cropped distant island sprite rendered as a fog-blended camera-facing billboard with bob, soft glow, and water reflection in the ocean view. |
+
+### Parallax & Idle Life Details
+- **Parallax:** Each layer shifts by `(suggestedDepth - 0.5) * k` driven by pointer/touch + gentle auto-sway, with `k ≈ 20px` at `1376px` wide. The entire stack is overscaled by ~`6%` so edges never show.
+- **3D Pole Star:** Rendered as a real 3D faceted star + flare + halo at `star3D.normalized` (`[0.192, 0.138]`), becoming the fixed pivot of the revolving sky in Beat 5.
+- **Diya & Atmosphere:** Flickering warm point light + flame glow placed over the diya on `fg-canopy.png`, drifting mist puffs and fireflies between layers, and pointer-reactive elliptical water ripples on `plate.png`.
 
 ---
 
 ## 2. Optional Voice-Over Audio — `public/audio/vo/`
 
-If present, these MP3 files play automatically (one at a time, cancelled cleanly on beat switch or scene exit) when audio is unlocked and narration is enabled. If missing, the experience runs silently with the single-line subtitles.
+If present, these MP3 files play automatically (one at a time, cancelled cleanly on beat change or scene exit) when audio is unlocked and narration is enabled. If missing, the scene runs silently with single-line subtitles.
 
 | Filename | Beat |
 | --- | --- |
@@ -52,4 +62,4 @@ If present, these MP3 files play automatically (one at a time, cancelled cleanly
 | `public/audio/vo/dhruva-4-tapasya.mp3` | Beat 4 — Tapasya |
 | `public/audio/vo/dhruva-5-polestar.mp3` | Beat 5 — The Pole Star |
 
-Recommended format: **MP3**, 128–192 kbps, 44.1 kHz, normalized to `-16 LUFS`, trimmed cleanly with ~0.2s head/tail silence.
+Recommended format: **MP3**, 128–192 kbps, 44.1 kHz, normalized to `-16 LUFS`.

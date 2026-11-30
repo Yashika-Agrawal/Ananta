@@ -36,10 +36,11 @@ function createSoftHaloTexture(innerHex: string, midHex: string): THREE.CanvasTe
 
 /**
  * Constructs a distant ocean landmark for a destination.
- * For destinations with an asset folder (e.g. dhruva -> public/assets/dhruva/),
- * it loads island.glb or 2.5D scene.png (+ depth.png) so the ocean landmark matches
- * the story scene. When assets are missing, it renders a clean, deliberate temporary
- * stepped-sanctuary & grove silhouette (no dodecahedron blobs).
+ * Priority:
+ * 1. layers.json -> cropped_sprite_for_ocean_view (island-far.png) as a fog-blended
+ *    camera-facing billboard with gentle bob, soft glow, and water reflection.
+ * 2. Fallback (when layers.json is absent): island.glb if present, else a clean
+ *    temporary silhouette (never dodecahedron blobs, never full scene.png).
  */
 export function createDestinationLandmark(
   destination: SagaraDestination,
@@ -63,9 +64,14 @@ export function createDestinationLandmark(
     return m;
   };
 
-  // Container for the swappable landmark body (temporary silhouette until/unless real assets load)
+  // Container for the swappable landmark body
   const bodyGroup = new THREE.Group();
   group.add(bodyGroup);
+
+  let billboardSprite: THREE.Sprite | null = null;
+  let billboardBaseY = 4.6;
+  let reflectionSprite: THREE.Sprite | null = null;
+  let reflectionBaseY = -4.0;
 
   const buildTemporarySilhouette = () => {
     const stoneMat = trackMat(
@@ -83,7 +89,6 @@ export function createDestinationLandmark(
       }),
     );
 
-    // Stepped flat stone bank / ghat plinth (clean silhouette, not dodecahedron blobs)
     const lowerBank = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(9.2, 11.4, 1.0, 24)), stoneMat);
     lowerBank.position.set(0, -0.2, 0);
     bodyGroup.add(lowerBank);
@@ -93,17 +98,6 @@ export function createDestinationLandmark(
     bodyGroup.add(upperTerrace);
 
     if (destination.type === 'forest') {
-      // Threshold pillars echoing Beat 1 & layered grove silhouettes echoing Beat 2
-      const pillarGeo = trackGeo(new THREE.BoxGeometry(0.42, 3.8, 0.42));
-      for (const px of [-2.4, 2.4]) {
-        const p = new THREE.Mesh(pillarGeo, stoneMat);
-        p.position.set(px, 2.4, 0.8);
-        bodyGroup.add(p);
-      }
-      const lintel = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(5.6, 0.3, 0.5)), stoneMat);
-      lintel.position.set(0, 4.35, 0.8);
-      bodyGroup.add(lintel);
-
       const canopyGeo = trackGeo(new THREE.ConeGeometry(1.5, 4.2, 10));
       const trees: Array<[number, number, number]> = [
         [-5.2, -1.8, 1.2],
@@ -125,7 +119,6 @@ export function createDestinationLandmark(
     }
   };
 
-  // Build temporary silhouette immediately; replace if real assets exist in public/assets/<folder>/
   buildTemporarySilhouette();
 
   const assetFolder = destination.id === 'dhruva-maharaj' ? 'dhruva' : destination.id;
@@ -138,6 +131,65 @@ export function createDestinationLandmark(
       }
     };
 
+    // 1. Ocean view: use cropped island-far.png as a fog-blended camera-facing billboard
+    if (manifest.oceanBillboardUrl) {
+      try {
+        const texLoader = new THREE.TextureLoader();
+        const spriteTex = await texLoader.loadAsync(manifest.oceanBillboardUrl);
+        if (disposed) {
+          spriteTex.dispose();
+          return;
+        }
+        spriteTex.colorSpace = THREE.SRGBColorSpace;
+        textures.push(spriteTex);
+
+        const crop = manifest.layers?.cropped_sprite_for_ocean_view?.cropBoxIn2xPx;
+        const aspect = crop && crop.h > 0 ? crop.w / crop.h : 2.04;
+        const width = 23;
+        const height = width / aspect;
+
+        const billboardMat = trackMat(
+          new THREE.SpriteMaterial({
+            map: spriteTex,
+            transparent: true,
+            depthWrite: false,
+            fog: true,
+            opacity: 0.96,
+          }),
+        );
+        const sprite = new THREE.Sprite(billboardMat);
+        billboardBaseY = height * 0.43;
+        sprite.position.set(0, billboardBaseY, 0);
+        sprite.scale.set(width, height, 1);
+
+        // Soft inverted reflection sprite just beneath the waterline (augments WaterMesh reflection)
+        const reflMat = trackMat(
+          new THREE.SpriteMaterial({
+            map: spriteTex,
+            color: 0x5c7f9e,
+            transparent: true,
+            depthWrite: false,
+            fog: true,
+            opacity: 0.24,
+          }),
+        );
+        const refl = new THREE.Sprite(reflMat);
+        reflectionBaseY = -height * 0.36;
+        refl.position.set(0, reflectionBaseY, 0.2);
+        refl.scale.set(width * 1.02, -height * 0.62, 1);
+
+        clearBody();
+        bodyGroup.add(sprite);
+        bodyGroup.add(refl);
+        billboardSprite = sprite;
+        reflectionSprite = refl;
+        return;
+      } catch {
+        // Keep temporary silhouette on load error
+      }
+    }
+
+    // 2. Fallback only if layers.json is absent and island.glb exists
     if (manifest.islandGlb) {
       try {
         const loader = new GLTFLoader();
@@ -162,79 +214,11 @@ export function createDestinationLandmark(
           else materials.push(m.material);
         });
         bodyGroup.add(root);
-        return;
       } catch {
-        // fall through to 2.5D or keep temporary silhouette
-      }
-    }
-
-    if (manifest.scenePng) {
-      try {
-        const texLoader = new THREE.TextureLoader();
-        const colorTex = await texLoader.loadAsync(manifest.scenePng);
-        if (disposed) {
-          colorTex.dispose();
-          return;
-        }
-        colorTex.colorSpace = THREE.SRGBColorSpace;
-        textures.push(colorTex);
-
-        let depthTex: THREE.Texture | undefined;
-        if (manifest.depthPng) {
-          depthTex = await texLoader.loadAsync(manifest.depthPng);
-          depthTex.colorSpace = THREE.NoColorSpace;
-          textures.push(depthTex);
-        }
-
-        clearBody();
-        const cardGeo = trackGeo(new THREE.PlaneGeometry(20, 11.2, 48, 48));
-        const cardMat = trackMat(
-          new THREE.MeshStandardMaterial({
-            map: colorTex,
-            displacementMap: depthTex,
-            displacementScale: depthTex ? 1.8 : 0,
-            transparent: true,
-            roughness: 0.85,
-            side: THREE.DoubleSide,
-          }),
-        );
-        const card = new THREE.Mesh(cardGeo, cardMat);
-        card.position.set(0, 5.2, 0);
-        bodyGroup.add(card);
-      } catch {
-        // keep temporary silhouette
+        // Keep temporary silhouette
       }
     }
   });
-
-  // Small wooden mooring pier & warm diya at the water's edge
-  const pierMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x3b2c22,
-      roughness: 0.85,
-    }),
-  );
-  const pierDeck = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.8, 0.16, 4.8)), pierMat);
-  pierDeck.position.set(2.4, 0.22, 7.6);
-  pierDeck.rotation.y = 0.24;
-  group.add(pierDeck);
-
-  const postGeo = trackGeo(new THREE.CylinderGeometry(0.08, 0.1, 1.45, 8));
-  for (const [px, pz] of [
-    [1.7, 9.4],
-    [3.1, 9.1],
-    [2.1, 6.2],
-    [3.5, 5.9],
-  ]) {
-    const post = new THREE.Mesh(postGeo, pierMat);
-    post.position.set(px, 0.28, pz);
-    group.add(post);
-  }
-
-  const lampMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xffd796 }));
-  const lamp = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.16, 12, 10)), lampMat);
-  lamp.position.set(1.7, 1.08, 9.4);
-  group.add(lamp);
 
   // Vertical starlight thread rising into the night sky
   const beaconBeamMat = trackMat(
@@ -266,23 +250,23 @@ export function createDestinationLandmark(
       map: haloTexture,
       color: initialVisited ? 0xfff0cc : destination.mood.glowColor,
       transparent: true,
-      opacity: initialVisited ? 0.72 : 0.52,
+      opacity: initialVisited ? 0.65 : 0.46,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     }),
   );
   const haloSprite = new THREE.Sprite(haloMat);
-  haloSprite.position.set(1.2, 4.4, 2.0);
-  haloSprite.scale.set(22, 15, 1);
+  haloSprite.position.set(0, 4.8, -0.8);
+  haloSprite.scale.set(24, 15, 1);
   group.add(haloSprite);
 
   const shrineLight = new THREE.PointLight(
     initialVisited ? 0xffe0a3 : 0xf2be74,
-    initialVisited ? 18 : 12,
+    initialVisited ? 16 : 11,
     46,
     1.6,
   );
-  shrineLight.position.set(1.7, 2.2, 8.8);
+  shrineLight.position.set(0, 2.8, 5.5);
   group.add(shrineLight);
 
   const setVisited = (visited: boolean) => {
@@ -293,15 +277,24 @@ export function createDestinationLandmark(
 
   const update = (elapsed: number, proximity: number, visited: boolean) => {
     const breathe = 0.5 + 0.5 * Math.sin(elapsed * 1.15);
-    const baseHalo = visited ? 0.62 : 0.42;
-    haloMat.opacity = baseHalo + proximity * 0.25 + breathe * 0.08;
-    const scaleBoost = 1 + proximity * 0.22 + breathe * 0.04;
-    haloSprite.scale.set(21 * scaleBoost, 14 * scaleBoost, 1);
+    const bob = Math.sin(elapsed * 0.65) * 0.14;
 
-    const baseBeam = visited ? 0.22 : 0.11;
-    beaconBeamMat.opacity = Math.max(0.04, (baseBeam + breathe * 0.05) * (1 - proximity * 0.45));
+    if (billboardSprite) {
+      billboardSprite.position.y = billboardBaseY + bob;
+    }
+    if (reflectionSprite) {
+      reflectionSprite.position.y = reflectionBaseY - bob * 0.7;
+    }
 
-    shrineLight.intensity = (visited ? 18 : 12) + proximity * 10 + breathe * 2.5;
+    const baseHalo = visited ? 0.58 : 0.4;
+    haloMat.opacity = baseHalo + proximity * 0.22 + breathe * 0.06;
+    const scaleBoost = 1 + proximity * 0.2 + breathe * 0.03;
+    haloSprite.scale.set(24 * scaleBoost, 15 * scaleBoost, 1);
+
+    const baseBeam = visited ? 0.2 : 0.1;
+    beaconBeamMat.opacity = Math.max(0.03, (baseBeam + breathe * 0.04) * (1 - proximity * 0.5));
+
+    shrineLight.intensity = (visited ? 16 : 11) + proximity * 8 + breathe * 2;
   };
 
   const dispose = () => {
