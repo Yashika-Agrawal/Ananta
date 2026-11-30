@@ -208,6 +208,11 @@ export const DepthScene: React.FC<DepthSceneProps> = ({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const beatRef = useRef<DhruvaBeatId>(beatId);
   const reducedMotionRef = useRef<boolean>(reducedMotion);
+  const callbacksRef = useRef({ onAssetStatus, onWebGLFailure });
+
+  useEffect(() => {
+    callbacksRef.current = { onAssetStatus, onWebGLFailure };
+  }, [onAssetStatus, onWebGLFailure]);
 
   useEffect(() => {
     beatRef.current = beatId;
@@ -232,7 +237,7 @@ export const DepthScene: React.FC<DepthSceneProps> = ({
         powerPreference: 'high-performance',
       });
     } catch {
-      onWebGLFailure?.();
+      callbacksRef.current.onWebGLFailure?.();
       return;
     }
 
@@ -591,13 +596,18 @@ export const DepthScene: React.FC<DepthSceneProps> = ({
           const loadedTextures = await Promise.all(
             layersList.map(async (layer) => {
               const tex = await texLoader.loadAsync(`${manifest.basePath}/${layer.file}`);
+              if (disposed) {
+                tex.dispose();
+                return null;
+              }
               tex.colorSpace = THREE.SRGBColorSpace;
               tex.minFilter = THREE.LinearMipmapLinearFilter;
               tex.magFilter = THREE.LinearFilter;
               return trackTex(tex);
             }),
           );
-          if (disposed) return;
+          if (disposed || loadedTextures.some((t) => t === null)) return;
+          const validTextures = loadedTextures as THREE.Texture[];
 
           const zStart = -0.3;
           const zStep = 0.16;
@@ -611,7 +621,7 @@ export const DepthScene: React.FC<DepthSceneProps> = ({
 
             const mat = trackMat(
               new THREE.MeshStandardMaterial({
-                map: loadedTextures[idx],
+                map: validTextures[idx],
                 transparent: !isPlate,
                 depthWrite: isPlate,
                 fog: false,
@@ -628,7 +638,7 @@ export const DepthScene: React.FC<DepthSceneProps> = ({
             if (isIsland) {
               islandReflectionMat = trackMat(
                 new THREE.MeshBasicMaterial({
-                  map: loadedTextures[idx],
+                  map: validTextures[idx],
                   color: 0x4f7596,
                   transparent: true,
                   opacity: 0.24,
@@ -655,27 +665,44 @@ export const DepthScene: React.FC<DepthSceneProps> = ({
           usingLayeredStack = true;
           islandGroundingGroup.visible = true;
           computeCoverDimensions();
-          onAssetStatus?.(false);
+          callbacksRef.current.onAssetStatus?.(false);
           return;
         } catch {
-          // Fall through
+          if (disposed) return;
         }
       }
 
       if (manifest.islandGlb) {
         try {
           const gltf = await new GLTFLoader().loadAsync(manifest.islandGlb);
-          if (disposed) return;
+          if (disposed) {
+            gltf.scene.traverse((obj) => {
+              const m = obj as THREE.Mesh;
+              if (!m.isMesh) return;
+              m.geometry.dispose();
+              if (Array.isArray(m.material)) m.material.forEach((mat) => mat.dispose());
+              else m.material.dispose();
+            });
+            return;
+          }
+          gltf.scene.traverse((obj) => {
+            const m = obj as THREE.Mesh;
+            if (!m.isMesh) return;
+            geometries.push(m.geometry);
+            if (Array.isArray(m.material)) m.material.forEach((mat) => materials.push(mat));
+            else materials.push(m.material);
+          });
           stageGroup.add(gltf.scene);
-          onAssetStatus?.(false);
+          callbacksRef.current.onAssetStatus?.(false);
           return;
         } catch {
-          // Fall through
+          if (disposed) return;
         }
       }
 
+      if (disposed) return;
       buildTemporarySilhouette();
-      onAssetStatus?.(true);
+      callbacksRef.current.onAssetStatus?.(true);
     });
 
     const resize = () => {
@@ -976,7 +1003,7 @@ export const DepthScene: React.FC<DepthSceneProps> = ({
       textures.forEach((t) => t.dispose());
       renderer.dispose();
     };
-  }, [assetFolder, interactionRef, onAssetStatus, onWebGLFailure]);
+  }, [assetFolder, interactionRef]);
 
   return (
     <canvas

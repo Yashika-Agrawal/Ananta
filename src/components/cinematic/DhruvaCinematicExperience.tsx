@@ -33,8 +33,17 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
   const [usingTempAsset, setUsingTempAsset] = useState(false);
   const [webglFailed, setWebglFailed] = useState(false);
   const [audioState, setAudioState] = useState<AudioSettingsState>(() => soundEngine.getState());
-  const [beatProgress, setBeatProgress] = useState(0);
   const [hasRotatedSky, setHasRotatedSky] = useState(false);
+
+  const progressBarRef = useRef<HTMLDivElement>(null);
+  const handleAssetStatus = useCallback((temp: boolean) => setUsingTempAsset(temp), []);
+  const handleWebGLFailure = useCallback(() => setWebglFailed(true), []);
+
+  const updateProgressBar = useCallback((value: number) => {
+    if (progressBarRef.current) {
+      progressBarRef.current.style.width = `${Math.round(Math.max(0, Math.min(1, value)) * 100)}%`;
+    }
+  }, []);
 
   const beat = DHRUVA_CINEMATIC_STORY.scenes[beatIndex];
   const beatIndexRef = useRef(beatIndex);
@@ -97,7 +106,7 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
 
       window.setTimeout(() => {
         setBeatIndex(nextIdx);
-        setBeatProgress(0);
+        updateProgressBar(0);
         backAccumRef.current = 0;
         isPressedRef.current = false;
         interactionRef.current.followProgress = 0;
@@ -128,7 +137,7 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
             0,
             interactionRef.current.followProgress - 0.12 * Math.max(0.35, event.velocity),
           );
-          setBeatProgress(interactionRef.current.followProgress);
+          updateProgressBar(interactionRef.current.followProgress);
           return;
         }
         backAccumRef.current += Math.max(0.35, event.velocity);
@@ -149,7 +158,7 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
           1,
           interactionRef.current.followProgress + gain,
         );
-        setBeatProgress(interactionRef.current.followProgress);
+        updateProgressBar(interactionRef.current.followProgress);
 
         const now = performance.now();
         if (now - lastStepSoundAtRef.current > 420) {
@@ -166,7 +175,7 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
           1,
           interactionRef.current.mistClearProgress + gain,
         );
-        setBeatProgress(interactionRef.current.mistClearProgress);
+        updateProgressBar(interactionRef.current.mistClearProgress);
         if (interactionRef.current.mistClearProgress >= 1) {
           transitionToBeat(2);
         }
@@ -177,7 +186,7 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
           1,
           interactionRef.current.soundReachProgress + gain,
         );
-        setBeatProgress(interactionRef.current.soundReachProgress);
+        updateProgressBar(interactionRef.current.soundReachProgress);
         const now = performance.now();
         if (now - lastVeenaAtRef.current > 700) {
           lastVeenaAtRef.current = now;
@@ -195,7 +204,7 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
           1,
           interactionRef.current.stillnessProgress + 0.25,
         );
-        setBeatProgress(interactionRef.current.stillnessProgress);
+        updateProgressBar(interactionRef.current.stillnessProgress);
         soundEngine.setBeatStillness(interactionRef.current.stillnessProgress);
         if (interactionRef.current.stillnessProgress >= 1) {
           soundEngine.playDiscoveryChime();
@@ -221,7 +230,7 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
           1,
           interactionRef.current.mistClearProgress + Math.abs(deltaX) * 0.0022,
         );
-        setBeatProgress(interactionRef.current.mistClearProgress);
+        updateProgressBar(interactionRef.current.mistClearProgress);
         if (interactionRef.current.mistClearProgress >= 1) {
           transitionToBeat(2);
         }
@@ -304,7 +313,7 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
             0,
             interactionRef.current.followProgress - dt * 0.1,
           );
-          setBeatProgress(interactionRef.current.followProgress);
+          updateProgressBar(interactionRef.current.followProgress);
         }
       } else if (beat.beatId === 'narada') {
         // Requires intentional press/hold (hover alone does NOT advance)
@@ -320,7 +329,7 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
           if (interactionRef.current.soundReachProgress > 0.28) {
             setSubtitleVisible(true);
           }
-          setBeatProgress(interactionRef.current.soundReachProgress);
+          updateProgressBar(interactionRef.current.soundReachProgress);
           if (interactionRef.current.soundReachProgress >= 1) {
             transitionToBeat(3);
           }
@@ -338,7 +347,7 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
           );
         }
         soundEngine.setBeatStillness(interactionRef.current.stillnessProgress);
-        setBeatProgress(interactionRef.current.stillnessProgress);
+        updateProgressBar(interactionRef.current.stillnessProgress);
         if (interactionRef.current.stillnessProgress >= 1) {
           soundEngine.playDiscoveryChime();
           transitionToBeat(4);
@@ -348,7 +357,7 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
 
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [beat.beatId, isDrawerOpen, reducedMotion, transitionToBeat]);
+  }, [beat.beatId, isDrawerOpen, reducedMotion, transitionToBeat, updateProgressBar]);
 
   const handleLeaveScene = () => {
     soundEngine.stopSceneAudio(0.4);
@@ -389,8 +398,8 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
           beatId={beat.beatId}
           reducedMotion={reducedMotion}
           interactionRef={interactionRef}
-          onAssetStatus={setUsingTempAsset}
-          onWebGLFailure={() => setWebglFailed(true)}
+          onAssetStatus={handleAssetStatus}
+          onWebGLFailure={handleWebGLFailure}
         />
       )}
 
@@ -513,8 +522,9 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
         {beat.beatId !== 'polestar' ? (
           <div className="mt-3 h-px w-24 overflow-hidden bg-white/15">
             <div
-              className="h-full bg-[#e6c993] transition-[width] duration-150"
-              style={{ width: `${Math.round(beatProgress * 100)}%` }}
+              ref={progressBarRef}
+              className="h-full bg-[#e6c993] transition-[width] duration-75"
+              style={{ width: '0%' }}
             />
           </div>
         ) : (
