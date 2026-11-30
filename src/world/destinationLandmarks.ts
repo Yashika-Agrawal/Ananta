@@ -1,5 +1,7 @@
 import * as THREE from 'three/webgpu';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { SagaraDestination } from '../data/sagaraDestinations';
+import { probeDestinationAssets } from './destinationAssets';
 
 export interface DestinationLandmarkHandle {
   destination: SagaraDestination;
@@ -33,9 +35,11 @@ function createSoftHaloTexture(innerHex: string, midHex: string): THREE.CanvasTe
 }
 
 /**
- * Constructs a distinct 3D landmark in the ocean based on destination.type.
- * Phase 1 primarily renders the Madhuvana forest shore for Dhruva Maharaj,
- * while supporting distinct silhouettes for future destination types.
+ * Constructs a distant ocean landmark for a destination.
+ * For destinations with an asset folder (e.g. dhruva -> public/assets/dhruva/),
+ * it loads island.glb or 2.5D scene.png (+ depth.png) so the ocean landmark matches
+ * the story scene. When assets are missing, it renders a clean, deliberate temporary
+ * stepped-sanctuary & grove silhouette (no dodecahedron blobs).
  */
 export function createDestinationLandmark(
   destination: SagaraDestination,
@@ -45,6 +49,7 @@ export function createDestinationLandmark(
   group.name = `destination-${destination.id}`;
   group.position.set(destination.position.x, destination.position.y, destination.position.z);
 
+  let disposed = false;
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
   const textures: THREE.Texture[] = [];
@@ -58,119 +63,180 @@ export function createDestinationLandmark(
     return m;
   };
 
-  // Base shoreline landmass (dark indigo-slate rock/earth bank)
-  const bankMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: destination.type === 'forest' ? 0x101d26 : 0x172235,
-      roughness: 0.92,
-      metalness: 0.08,
-    }),
-  );
+  // Container for the swappable landmark body (temporary silhouette until/unless real assets load)
+  const bodyGroup = new THREE.Group();
+  group.add(bodyGroup);
 
-  const primaryBank = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(1, 2)), bankMat);
-  primaryBank.scale.set(11.5, 2.6, 8.2);
-  primaryBank.position.set(0, -0.5, 0);
-  group.add(primaryBank);
-
-  const secondaryBank = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(1, 1)), bankMat);
-  secondaryBank.scale.set(7.4, 2.0, 5.8);
-  secondaryBank.position.set(-7.2, -0.75, 2.1);
-  group.add(secondaryBank);
-
-  const easternSpit = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(1, 1)), bankMat);
-  easternSpit.scale.set(6.5, 1.5, 4.6);
-  easternSpit.position.set(7.6, -0.85, 1.4);
-  group.add(easternSpit);
-
-  // Distinct silhouette per destination type
-  if (destination.type === 'forest') {
-    const canopyMat = trackMat(
+  const buildTemporarySilhouette = () => {
+    const stoneMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0x0b2226,
-        roughness: 0.95,
+        color: 0x0f1c2e,
+        roughness: 0.9,
+        metalness: 0.08,
+      }),
+    );
+    const foliageMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x0a1e25,
+        roughness: 0.94,
         metalness: 0.04,
       }),
     );
-    const trunkMat = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x261d18,
-        roughness: 0.9,
-      }),
-    );
 
-    const treeSpecs: Array<[number, number, number, number]> = [
-      [-5.6, 1.1, -1.5, 2.4],
-      [-2.8, 1.5, -2.8, 3.1],
-      [0.6, 1.6, -3.4, 3.5],
-      [4.2, 1.2, -1.8, 2.7],
-      [6.4, 0.8, 0.4, 2.0],
-      [-7.8, 0.7, 1.2, 2.1],
-      [-1.1, 1.4, -0.9, 2.3],
-    ];
+    // Stepped flat stone bank / ghat plinth (clean silhouette, not dodecahedron blobs)
+    const lowerBank = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(9.2, 11.4, 1.0, 24)), stoneMat);
+    lowerBank.position.set(0, -0.2, 0);
+    bodyGroup.add(lowerBank);
 
-    const trunkGeo = trackGeo(new THREE.CylinderGeometry(0.14, 0.28, 2.6, 7));
-    const canopyGeo = trackGeo(new THREE.ConeGeometry(1.5, 3.6, 8));
+    const upperTerrace = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(5.8, 7.2, 0.9, 20)), stoneMat);
+    upperTerrace.position.set(-0.6, 0.55, -0.8);
+    bodyGroup.add(upperTerrace);
 
-    for (const [tx, ty, tz, scale] of treeSpecs) {
-      const trunk = new THREE.Mesh(trunkGeo, trunkMat);
-      trunk.position.set(tx, ty + scale * 0.32, tz);
-      trunk.scale.setScalar(scale * 0.48);
-      group.add(trunk);
+    if (destination.type === 'forest') {
+      // Threshold pillars echoing Beat 1 & layered grove silhouettes echoing Beat 2
+      const pillarGeo = trackGeo(new THREE.BoxGeometry(0.42, 3.8, 0.42));
+      for (const px of [-2.4, 2.4]) {
+        const p = new THREE.Mesh(pillarGeo, stoneMat);
+        p.position.set(px, 2.4, 0.8);
+        bodyGroup.add(p);
+      }
+      const lintel = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(5.6, 0.3, 0.5)), stoneMat);
+      lintel.position.set(0, 4.35, 0.8);
+      bodyGroup.add(lintel);
 
-      const canopy = new THREE.Mesh(canopyGeo, canopyMat);
-      canopy.position.set(tx, ty + scale * 1.12, tz);
-      canopy.scale.set(scale * 0.65, scale * 0.75, scale * 0.65);
-      group.add(canopy);
+      const canopyGeo = trackGeo(new THREE.ConeGeometry(1.5, 4.2, 10));
+      const trees: Array<[number, number, number]> = [
+        [-5.2, -1.8, 1.2],
+        [-2.8, -3.0, 1.5],
+        [0.4, -3.5, 1.65],
+        [3.8, -2.2, 1.35],
+        [6.0, -0.6, 1.0],
+      ];
+      for (const [tx, tz, sc] of trees) {
+        const c = new THREE.Mesh(canopyGeo, foliageMat);
+        c.position.set(tx, 1.8 * sc, tz);
+        c.scale.set(sc * 0.85, sc, sc * 0.85);
+        bodyGroup.add(c);
+      }
+    } else {
+      const spire = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(2.2, 7.2, 6)), stoneMat);
+      spire.position.set(0, 4.2, -1.2);
+      bodyGroup.add(spire);
+    }
+  };
+
+  // Build temporary silhouette immediately; replace if real assets exist in public/assets/<folder>/
+  buildTemporarySilhouette();
+
+  const assetFolder = destination.id === 'dhruva-maharaj' ? 'dhruva' : destination.id;
+  void probeDestinationAssets(assetFolder).then(async (manifest) => {
+    if (disposed || !manifest.hasAnyRealAsset) return;
+
+    const clearBody = () => {
+      while (bodyGroup.children.length > 0) {
+        bodyGroup.remove(bodyGroup.children[0]);
+      }
+    };
+
+    if (manifest.islandGlb) {
+      try {
+        const loader = new GLTFLoader();
+        const gltf = await loader.loadAsync(manifest.islandGlb);
+        if (disposed) return;
+        clearBody();
+        const root = gltf.scene;
+        const box = new THREE.Box3().setFromObject(root);
+        const size = new THREE.Vector3();
+        const center = new THREE.Vector3();
+        box.getSize(size);
+        box.getCenter(center);
+        const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+        const scale = 18 / maxDim;
+        root.scale.setScalar(scale);
+        root.position.set(-center.x * scale, -box.min.y * scale - 0.35, -center.z * scale);
+        root.traverse((obj) => {
+          const m = obj as THREE.Mesh;
+          if (!m.isMesh) return;
+          geometries.push(m.geometry);
+          if (Array.isArray(m.material)) m.material.forEach((mat) => materials.push(mat));
+          else materials.push(m.material);
+        });
+        bodyGroup.add(root);
+        return;
+      } catch {
+        // fall through to 2.5D or keep temporary silhouette
+      }
     }
 
-    // Small wooden mooring pier & warm lamp at the water's edge
-    const pierMat = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x3b2c22,
-        roughness: 0.85,
-      }),
-    );
-    const pierDeck = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.8, 0.16, 4.8)), pierMat);
-    pierDeck.position.set(2.4, 0.22, 7.6);
-    pierDeck.rotation.y = 0.24;
-    group.add(pierDeck);
+    if (manifest.scenePng) {
+      try {
+        const texLoader = new THREE.TextureLoader();
+        const colorTex = await texLoader.loadAsync(manifest.scenePng);
+        if (disposed) {
+          colorTex.dispose();
+          return;
+        }
+        colorTex.colorSpace = THREE.SRGBColorSpace;
+        textures.push(colorTex);
 
-    const postGeo = trackGeo(new THREE.CylinderGeometry(0.08, 0.1, 1.45, 8));
-    for (const [px, pz] of [
-      [1.7, 9.4],
-      [3.1, 9.1],
-      [2.1, 6.2],
-      [3.5, 5.9],
-    ]) {
-      const post = new THREE.Mesh(postGeo, pierMat);
-      post.position.set(px, 0.28, pz);
-      group.add(post);
+        let depthTex: THREE.Texture | undefined;
+        if (manifest.depthPng) {
+          depthTex = await texLoader.loadAsync(manifest.depthPng);
+          depthTex.colorSpace = THREE.NoColorSpace;
+          textures.push(depthTex);
+        }
+
+        clearBody();
+        const cardGeo = trackGeo(new THREE.PlaneGeometry(20, 11.2, 48, 48));
+        const cardMat = trackMat(
+          new THREE.MeshStandardMaterial({
+            map: colorTex,
+            displacementMap: depthTex,
+            displacementScale: depthTex ? 1.8 : 0,
+            transparent: true,
+            roughness: 0.85,
+            side: THREE.DoubleSide,
+          }),
+        );
+        const card = new THREE.Mesh(cardGeo, cardMat);
+        card.position.set(0, 5.2, 0);
+        bodyGroup.add(card);
+      } catch {
+        // keep temporary silhouette
+      }
     }
+  });
 
-    // Warm diya/lantern resting at the pier head
-    const lampMat = trackMat(
-      new THREE.MeshBasicMaterial({
-        color: 0xffd796,
-      }),
-    );
-    const lamp = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.16, 12, 10)), lampMat);
-    lamp.position.set(1.7, 1.08, 9.4);
-    group.add(lamp);
-  } else {
-    // Generic temple/shrine spire fallback for non-forest types
-    const spireMat = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x262f42,
-        roughness: 0.72,
-        metalness: 0.16,
-      }),
-    );
-    const spire = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(2.2, 7.5, 6)), spireMat);
-    spire.position.set(0, 4.2, -1.5);
-    group.add(spire);
+  // Small wooden mooring pier & warm diya at the water's edge
+  const pierMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x3b2c22,
+      roughness: 0.85,
+    }),
+  );
+  const pierDeck = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.8, 0.16, 4.8)), pierMat);
+  pierDeck.position.set(2.4, 0.22, 7.6);
+  pierDeck.rotation.y = 0.24;
+  group.add(pierDeck);
+
+  const postGeo = trackGeo(new THREE.CylinderGeometry(0.08, 0.1, 1.45, 8));
+  for (const [px, pz] of [
+    [1.7, 9.4],
+    [3.1, 9.1],
+    [2.1, 6.2],
+    [3.5, 5.9],
+  ]) {
+    const post = new THREE.Mesh(postGeo, pierMat);
+    post.position.set(px, 0.28, pz);
+    group.add(post);
   }
 
-  // Vertical starlight thread (subtle distant landmark guide rising into the night sky)
+  const lampMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xffd796 }));
+  const lamp = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.16, 12, 10)), lampMat);
+  lamp.position.set(1.7, 1.08, 9.4);
+  group.add(lamp);
+
+  // Vertical starlight thread rising into the night sky
   const beaconBeamMat = trackMat(
     new THREE.MeshBasicMaterial({
       color: initialVisited ? 0xffe4ae : destination.mood.glowColor,
@@ -210,7 +276,6 @@ export function createDestinationLandmark(
   haloSprite.scale.set(22, 15, 1);
   group.add(haloSprite);
 
-  // Warm point light illuminating the shore and nearby water
   const shrineLight = new THREE.PointLight(
     initialVisited ? 0xffe0a3 : 0xf2be74,
     initialVisited ? 18 : 12,
@@ -240,6 +305,7 @@ export function createDestinationLandmark(
   };
 
   const dispose = () => {
+    disposed = true;
     geometries.forEach((g) => g.dispose());
     materials.forEach((m) => m.dispose());
     textures.forEach((t) => t.dispose());

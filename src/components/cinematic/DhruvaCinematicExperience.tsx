@@ -1,408 +1,484 @@
-import React, { useState, useEffect } from 'react';
-import { Scene3DEnvironment } from './Scene3DEnvironment';
-import { ScripturalDrawer } from './ScripturalDrawer';
-import { soundEngine } from '../../services/soundEngine';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  DHRUVA_CINEMATIC_STORY,
-  CinematicScene,
-  formatReferenceForDisplay,
-  formatVerseForDisplay,
-} from '../../data/dhruvaExperience';
-import { 
-  ArrowLeft, 
-  ArrowRight, 
-  Volume2, 
-  VolumeX, 
-  BookOpen, 
-  Flame, 
-  Wind, 
-  Compass, 
-  Sparkles,
-  RotateCcw
+  Anchor,
+  ArrowLeft,
+  BookOpen,
+  Headphones,
+  Music,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
+import { DHRUVA_CINEMATIC_STORY } from '../../data/dhruvaExperience';
+import { AudioSettingsState, soundEngine } from '../../services/soundEngine';
+import { DepthScene, DepthSceneInteractionState } from './DepthScene';
+import { ScripturalDrawer } from './ScripturalDrawer';
 
-interface DhruvaCinematicExperienceProps {
-  onBackToGateway: () => void;
+export interface StorySceneProps {
+  reducedMotion?: boolean;
+  onReturnToBoat: () => void;
 }
 
-export const DhruvaCinematicExperience: React.FC<DhruvaCinematicExperienceProps> = ({
-  onBackToGateway,
+export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
+  reducedMotion = false,
+  onReturnToBoat,
 }) => {
-  const [currentSceneIndex, setCurrentSceneIndex] = useState<number>(0);
-  const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
-  const [isMuted, setIsMuted] = useState<boolean>(() => soundEngine.getMuted());
+  const [beatIndex, setBeatIndex] = useState(0);
+  const [subtitleVisible, setSubtitleVisible] = useState(false);
+  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [usingTempAsset, setUsingTempAsset] = useState(false);
+  const [webglFailed, setWebglFailed] = useState(false);
+  const [audioState, setAudioState] = useState<AudioSettingsState>(() => soundEngine.getState());
+  const [beatProgress, setBeatProgress] = useState(0); // 0..1 subtle hairline indicator
+  const [hasRotatedSky, setHasRotatedSky] = useState(false);
 
+  const beat = DHRUVA_CINEMATIC_STORY.scenes[beatIndex];
+
+  const interactionRef = useRef<DepthSceneInteractionState>({
+    pointerX: 0,
+    pointerY: 0,
+    followProgress: 0,
+    mistClearProgress: 0,
+    soundReachProgress: 0,
+    stillnessProgress: 0,
+    skyRotation: 0,
+  });
+
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const isHoldingRef = useRef(false);
+  const isReachingSoundRef = useRef(false);
+  const advancingRef = useRef(false);
+  const veenaNoteIndexRef = useRef(0);
+  const lastVeenaAtRef = useRef(0);
+
+  useEffect(() => soundEngine.subscribeState(setAudioState), []);
+
+  // Stop all scene audio cleanly when leaving the scene
   useEffect(() => {
-    return soundEngine.subscribe((muted) => setIsMuted(muted));
+    return () => {
+      soundEngine.stopSceneAudio(0.45);
+    };
   }, []);
 
-  // Scene 2 Interaction: Mist clearing
-  const [mistOpacity, setMistOpacity] = useState<number>(1.0);
+  const advanceToBeat = useCallback((nextIdx: number) => {
+    if (advancingRef.current) return;
+    if (nextIdx < 0 || nextIdx >= DHRUVA_CINEMATIC_STORY.scenes.length) return;
+    advancingRef.current = true;
+    setSubtitleVisible(false);
+    soundEngine.stopVoiceOver();
 
-  // Scene 3 Interaction: Chanting syllables sequence
-  const mantraSyllables = ['Om', 'Na', 'Mo', 'Bha', 'Ga', 'Va', 'Te', 'Va', 'Su', 'De', 'Va', 'Ya'];
-  const [syllablesChanted, setSyllablesChanted] = useState<number>(0);
+    window.setTimeout(() => {
+      setBeatIndex(nextIdx);
+      setBeatProgress(0);
+      isHoldingRef.current = false;
+      isReachingSoundRef.current = false;
+      interactionRef.current.followProgress = 0;
+      interactionRef.current.mistClearProgress = 0;
+      interactionRef.current.soundReachProgress = 0;
+      interactionRef.current.stillnessProgress = 0;
+      advancingRef.current = false;
+    }, reducedMotion ? 120 : 650);
+  }, [reducedMotion]);
 
-  // Scene 4 Interaction: Breath hold for Tapasya
-  const [isHoldingBreath, setIsHoldingBreath] = useState<boolean>(false);
-  const [breathHoldProgress, setBreathHoldProgress] = useState<number>(0);
-
-  const scene: CinematicScene = DHRUVA_CINEMATIC_STORY.scenes[currentSceneIndex];
-
-  // Reset scene-specific interactions when entering a new act (silent with subtitles; no browser SpeechSynthesis by default)
+  // Enter beat: update soundscape, optional VO, and fade in single subtitle line
   useEffect(() => {
-    setMistOpacity(1.0);
-    setSyllablesChanted(0);
-    setBreathHoldProgress(0);
-    setIsHoldingBreath(false);
-  }, [currentSceneIndex]);
+    soundEngine.setBeatSoundscape(beat.beatId);
+    soundEngine.playVoiceOver(beat.voId);
+    soundEngine.setBeatStillness(0);
 
-  // Breath hold timer effect for Act IV
+    const fadeInTimer = window.setTimeout(() => setSubtitleVisible(true), reducedMotion ? 60 : 320);
+    // Keep Beat 3 subtitle hidden until the visitor reaches/listens to the veena sound
+    if (beat.beatId === 'narada') {
+      window.clearTimeout(fadeInTimer);
+      setSubtitleVisible(false);
+    }
+
+    return () => {
+      window.clearTimeout(fadeInTimer);
+      soundEngine.stopVoiceOver();
+    };
+  }, [beat.beatId, beat.voId, reducedMotion]);
+
+  // Smooth continuous loop for holding interactions (Beat 3 reach-sound & Beat 4 stay-still)
   useEffect(() => {
-    let interval: number;
-    if (isHoldingBreath && scene.interactionType === 'hold-breath') {
-      interval = window.setInterval(() => {
-        setBreathHoldProgress((prev) => {
-          const next = prev + 0.04;
-          if (next >= 1.0) {
-            soundEngine.playBowRelease(); // Bell chime when cosmic stillness achieved
-            return 1.0;
+    let raf = 0;
+    let last = performance.now();
+
+    const tick = (now: number) => {
+      raf = requestAnimationFrame(tick);
+      const dt = Math.min((now - last) / 1000, 0.05);
+      last = now;
+
+      if (isDrawerOpen || advancingRef.current) return;
+
+      if (beat.beatId === 'narada') {
+        const distFromCenter = Math.hypot(interactionRef.current.pointerX, interactionRef.current.pointerY);
+        const nearSound = isReachingSoundRef.current || distFromCenter < 0.36;
+        if (nearSound) {
+          interactionRef.current.soundReachProgress = Math.min(
+            1,
+            interactionRef.current.soundReachProgress + dt * 0.34,
+          );
+          if (now - lastVeenaAtRef.current > 900) {
+            lastVeenaAtRef.current = now;
+            soundEngine.playVeenaHarmonic(veenaNoteIndexRef.current++);
           }
-          return next;
-        });
-      }, 50);
-    }
-    return () => clearInterval(interval);
-  }, [isHoldingBreath, scene.interactionType]);
+          if (interactionRef.current.soundReachProgress > 0.32) {
+            setSubtitleVisible(true);
+          }
+          setBeatProgress(interactionRef.current.soundReachProgress);
+          if (interactionRef.current.soundReachProgress >= 1) {
+            advanceToBeat(3);
+          }
+        }
+      } else if (beat.beatId === 'tapasya') {
+        if (isHoldingRef.current) {
+          interactionRef.current.stillnessProgress = Math.min(
+            1,
+            interactionRef.current.stillnessProgress + dt * 0.32,
+          );
+        } else {
+          interactionRef.current.stillnessProgress = Math.max(
+            0,
+            interactionRef.current.stillnessProgress - dt * 0.14,
+          );
+        }
+        soundEngine.setBeatStillness(interactionRef.current.stillnessProgress);
+        setBeatProgress(interactionRef.current.stillnessProgress);
+        if (interactionRef.current.stillnessProgress >= 1) {
+          soundEngine.playDiscoveryChime();
+          advanceToBeat(4);
+        }
+      }
+    };
 
-  const handleNextScene = () => {
-    if (currentSceneIndex < DHRUVA_CINEMATIC_STORY.scenes.length - 1) {
-      soundEngine.playBowRelease();
-      setCurrentSceneIndex((prev) => prev + 1);
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [beat.beatId, isDrawerOpen, advanceToBeat]);
+
+  // Wheel & keyboard interactions per beat (accessible without pointer)
+  useEffect(() => {
+    const onWheel = (event: WheelEvent) => {
+      if (isDrawerOpen || advancingRef.current) return;
+      if (beat.beatId === 'court') {
+        event.preventDefault();
+        const delta = Math.abs(event.deltaY) * 0.0018;
+        interactionRef.current.followProgress = Math.min(1, interactionRef.current.followProgress + delta);
+        setBeatProgress(interactionRef.current.followProgress);
+        if (interactionRef.current.followProgress >= 1) advanceToBeat(1);
+      } else if (beat.beatId === 'polestar') {
+        event.preventDefault();
+        interactionRef.current.skyRotation += event.deltaY * 0.0022;
+        setHasRotatedSky(true);
+      }
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isDrawerOpen) {
+        if (event.key === 'Escape') setIsDrawerOpen(false);
+        return;
+      }
+      if (advancingRef.current) return;
+
+      const key = event.key.toLowerCase();
+      if (beat.beatId === 'court' && (key === 'w' || event.key === 'ArrowUp' || event.key === 'Enter')) {
+        event.preventDefault();
+        interactionRef.current.followProgress = Math.min(1, interactionRef.current.followProgress + 0.22);
+        setBeatProgress(interactionRef.current.followProgress);
+        if (interactionRef.current.followProgress >= 1) advanceToBeat(1);
+      } else if (beat.beatId === 'madhuvana' && (event.key === 'ArrowRight' || event.key === 'ArrowLeft' || event.key === ' ')) {
+        event.preventDefault();
+        interactionRef.current.mistClearProgress = Math.min(1, interactionRef.current.mistClearProgress + 0.18);
+        setBeatProgress(interactionRef.current.mistClearProgress);
+        if (interactionRef.current.mistClearProgress >= 1) advanceToBeat(2);
+      } else if (beat.beatId === 'narada' && (event.key === ' ' || event.key === 'Enter')) {
+        event.preventDefault();
+        isReachingSoundRef.current = true;
+      } else if (beat.beatId === 'tapasya' && (event.key === ' ' || event.key === 'Enter')) {
+        event.preventDefault();
+        isHoldingRef.current = true;
+      } else if (beat.beatId === 'polestar' && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        event.preventDefault();
+        interactionRef.current.skyRotation += event.key === 'ArrowRight' ? 0.18 : -0.18;
+        setHasRotatedSky(true);
+      }
+    };
+
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === ' ' || event.key === 'Enter') {
+        isHoldingRef.current = false;
+        isReachingSoundRef.current = false;
+      }
+    };
+
+    window.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [beat.beatId, isDrawerOpen, advanceToBeat]);
+
+  const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (isDrawerOpen || advancingRef.current) return;
+    dragStartRef.current = { x: event.clientX, y: event.clientY };
+
+    if (beat.beatId === 'tapasya') {
+      isHoldingRef.current = true;
+    } else if (beat.beatId === 'narada') {
+      isReachingSoundRef.current = true;
+      soundEngine.playVeenaHarmonic(veenaNoteIndexRef.current++);
     }
   };
 
-  const handlePrevScene = () => {
-    if (currentSceneIndex > 0) {
-      setCurrentSceneIndex((prev) => prev - 1);
+  const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const nx = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    const ny = ((event.clientY - rect.top) / rect.height) * 2 - 1;
+    const prevX = interactionRef.current.pointerX;
+    const prevY = interactionRef.current.pointerY;
+    interactionRef.current.pointerX = nx;
+    interactionRef.current.pointerY = ny;
+
+    if (isDrawerOpen || advancingRef.current) return;
+
+    // Beat 1: Drag or swipe to follow the child outward
+    if (beat.beatId === 'court' && dragStartRef.current) {
+      const dist = Math.hypot(event.clientX - dragStartRef.current.x, event.clientY - dragStartRef.current.y);
+      dragStartRef.current = { x: event.clientX, y: event.clientY };
+      interactionRef.current.followProgress = Math.min(
+        1,
+        interactionRef.current.followProgress + dist * 0.0032,
+      );
+      setBeatProgress(interactionRef.current.followProgress);
+      if (interactionRef.current.followProgress >= 1) {
+        dragStartRef.current = null;
+        advanceToBeat(1);
+      }
+    }
+
+    // Beat 2: Pointer/touch acts like a lantern sweeping away the mist
+    if (beat.beatId === 'madhuvana') {
+      const moveDelta = Math.hypot(nx - prevX, ny - prevY);
+      if (moveDelta > 0.004) {
+        interactionRef.current.mistClearProgress = Math.min(
+          1,
+          interactionRef.current.mistClearProgress + moveDelta * 0.14,
+        );
+        setBeatProgress(interactionRef.current.mistClearProgress);
+        if (interactionRef.current.mistClearProgress >= 1) {
+          advanceToBeat(2);
+        }
+      }
+    }
+
+    // Beat 5: Drag to rotate the sky around the fixed Pole Star
+    if (beat.beatId === 'polestar' && dragStartRef.current) {
+      const dx = event.clientX - dragStartRef.current.x;
+      dragStartRef.current = { x: event.clientX, y: event.clientY };
+      interactionRef.current.skyRotation += dx * 0.0055;
+      if (Math.abs(interactionRef.current.skyRotation) > 0.2) {
+        setHasRotatedSky(true);
+      }
     }
   };
 
-  const handleToggleSound = () => {
-    const active = soundEngine.toggleMute();
-    setIsMuted(!active);
+  const onPointerUp = () => {
+    dragStartRef.current = null;
+    isHoldingRef.current = false;
+    isReachingSoundRef.current = false;
   };
 
-  // Check if current scene interaction is satisfied to unlock the next step
-  const isInteractionCompleted = (): boolean => {
-    if (scene.interactionType === 'drag-mist') return mistOpacity <= 0.25;
-    if (scene.interactionType === 'chant-syllables') return syllablesChanted >= mantraSyllables.length;
-    if (scene.interactionType === 'hold-breath') return breathHoldProgress >= 0.95;
-    return true; // For tap-to-step and gaze-polestar
+  const handleLeaveScene = () => {
+    soundEngine.stopSceneAudio(0.4);
+    onReturnToBoat();
   };
 
   return (
-    <div className="relative w-screen h-dvh overflow-hidden bg-cosmos-void text-parchment select-none">
-      
-      {/* 1. Dynamic 3D Environment (Forest fireflies, Tapasya fire, or Pole Star sky) */}
-      <Scene3DEnvironment
-        environment={scene.environment}
-        breathHoldLevel={breathHoldProgress}
-      />
+    <div
+      className="relative w-screen h-dvh overflow-hidden bg-[#040814] text-[#f0e5ce] select-none touch-none"
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onPointerLeave={onPointerUp}
+    >
+      {/* 1. Reusable 2.5D / GLB Interactive DepthScene */}
+      {webglFailed ? (
+        <div
+          className="fixed inset-0 bg-[radial-gradient(ellipse_at_center,#10203a_0%,#050b16_68%,#02050c_100%)]"
+          aria-label="Dhruva story atmosphere fallback"
+        />
+      ) : (
+        <DepthScene
+          assetFolder="dhruva"
+          beatId={beat.beatId}
+          reducedMotion={reducedMotion}
+          interactionRef={interactionRef}
+          onAssetStatus={setUsingTempAsset}
+          onWebGLFailure={() => setWebglFailed(true)}
+        />
+      )}
 
-      {/* 2. Top Minimalist Header */}
-      <header className="relative z-30 flex items-center justify-between p-6 sm:p-8">
-        
-        <div className="flex items-center space-x-4">
+      {/* Soft cinematic vignette */}
+      <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_center,transparent_48%,rgba(2,5,12,0.7)_100%)]" />
+
+      {/* 2. Minimal Top Controls (Return to Boat, Temp Asset dev flag, Scriptural Sources, Audio toggles) */}
+      <header className="relative z-30 flex items-center justify-between px-5 py-5 sm:px-9 sm:py-7">
+        <div className="flex items-center gap-3">
           <button
-            onClick={onBackToGateway}
-            className="flex items-center space-x-1.5 px-3 py-1.5 rounded-sm border border-gold-antique/30 bg-cosmos-midnight/80 backdrop-blur-md text-xs font-sans text-parchment-muted hover:text-gold-light hover:border-gold-antique transition-all"
+            type="button"
+            onClick={handleLeaveScene}
+            onPointerDown={(e) => e.stopPropagation()}
+            className="inline-flex items-center gap-2 border border-[#e0c38c]/30 bg-[#060d1b]/55 px-3.5 py-2 text-[10px] uppercase tracking-[0.2em] text-[#e6d7ba] transition hover:border-[#f3e6cc] hover:text-white"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
+            <ArrowLeft size={13} strokeWidth={1.5} />
             <span>Return to Boat</span>
           </button>
 
-          <div className="hidden md:flex flex-col">
-            <span className="font-cinzel text-xs font-bold tracking-[0.25em] text-sacred-gold uppercase">
-              {DHRUVA_CINEMATIC_STORY.title}
+          {usingTempAsset && (
+            <span
+              className="border border-amber-300/35 bg-[#0a1324]/70 px-2.5 py-1 font-mono text-[9px] uppercase tracking-[0.18em] text-amber-200/80"
+              title="Supply files in public/assets/dhruva/ (see ASSETS.md) to replace temporary silhouette"
+            >
+              TEMPORARY ASSET
             </span>
-            <span className="text-[10px] text-parchment-muted">
-              {scene.stageName} • Scene {currentSceneIndex + 1} of {DHRUVA_CINEMATIC_STORY.scenes.length}
-            </span>
-          </div>
+          )}
         </div>
 
-        {/* Scriptural Evidence & Audio Toggles */}
-        <div className="flex items-center space-x-3">
+        <div
+          className="flex items-center gap-2"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
           <button
+            type="button"
             onClick={() => setIsDrawerOpen(true)}
-            className="px-3 py-1.5 rounded-sm border border-gold-antique/40 bg-cosmos-midnight/80 backdrop-blur-md text-gold-light hover:border-gold-antique text-xs font-sans tracking-wider flex items-center space-x-1.5 transition-all shadow-gold-subtle"
+            className="inline-flex items-center gap-1.5 border border-[#e0c38c]/30 bg-[#060d1b]/55 px-3 py-2 text-[10px] uppercase tracking-[0.18em] text-[#e6d7ba] transition hover:border-[#f3e6cc] hover:text-white"
           >
-            <BookOpen className="w-3.5 h-3.5 text-gold-antique" />
-            <span className="hidden sm:inline">Scriptural Sources</span>
+            <BookOpen size={13} strokeWidth={1.5} />
+            <span className="hidden sm:inline">Sources</span>
           </button>
 
           <button
-            onClick={handleToggleSound}
-            className="p-2 rounded-full border border-gold-antique/30 bg-cosmos-midnight/80 backdrop-blur-md text-gold-light hover:border-gold-antique transition-all"
-            title={isMuted ? 'Unmute sound' : 'Mute sound'}
+            type="button"
+            onClick={() => soundEngine.toggleMusic()}
+            title={audioState.musicEnabled ? 'Disable ambience' : 'Enable ambience'}
+            aria-label={audioState.musicEnabled ? 'Disable ambience' : 'Enable ambience'}
+            className={`border px-2.5 py-2 transition ${
+              audioState.musicEnabled && !audioState.muted
+                ? 'border-[#e0c38c]/35 bg-[#060d1b]/55 text-[#e8ca92]'
+                : 'border-white/15 bg-[#060d1b]/45 text-white/40'
+            }`}
           >
-            {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4 text-gold-radiant" />}
+            <Music size={13} strokeWidth={1.5} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => soundEngine.toggleNarration()}
+            title={audioState.narrationEnabled ? 'Disable narration' : 'Enable narration'}
+            aria-label={audioState.narrationEnabled ? 'Disable narration' : 'Enable narration'}
+            className={`border px-2.5 py-2 transition ${
+              audioState.narrationEnabled && !audioState.muted
+                ? 'border-[#e0c38c]/35 bg-[#060d1b]/55 text-[#e8ca92]'
+                : 'border-white/15 bg-[#060d1b]/45 text-white/40'
+            }`}
+          >
+            <Headphones size={13} strokeWidth={1.5} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => soundEngine.toggleMute()}
+            title={audioState.muted ? 'Unmute all' : 'Mute all'}
+            aria-label={audioState.muted ? 'Unmute all' : 'Mute all'}
+            className="border border-[#e0c38c]/30 bg-[#060d1b]/55 px-2.5 py-2 text-[#e6d7ba] transition hover:border-[#f3e6cc]"
+          >
+            {audioState.muted ? <VolumeX size={13} strokeWidth={1.5} /> : <Volume2 size={13} strokeWidth={1.5} />}
           </button>
         </div>
       </header>
 
-      {/* 3. Main Center Cinematic Canvas */}
-      <div className="relative z-20 h-[calc(100vh-180px)] flex flex-col justify-between px-4 sm:px-8 max-w-4xl mx-auto">
-        
-        {/* Scene Title & Devanagari Banner */}
-        <div className="text-center pt-2">
-          <span className="text-xs font-sans tracking-[0.3em] uppercase text-gold-deep block mb-1">
-            {scene.stageName}
-          </span>
-          <h1 className="text-2xl sm:text-3xl font-cinzel font-bold text-sacred-gold mb-1">
-            {scene.devanagariTitle}
-          </h1>
-          <span className="text-[11px] font-sans text-parchment-muted">
-            {formatReferenceForDisplay(scene.scriptureReference, scene.verified)}
-          </span>
-        </div>
+      {/* 3. Single Short Subtitle Line + Quiet Gesture Affordance (no cards, no Next/Prev) */}
+      <div className="pointer-events-none fixed inset-x-0 bottom-10 z-20 flex flex-col items-center px-6 text-center sm:bottom-12">
+        {/* Single subtitle line (<= 14 words), fading smoothly with each beat */}
+        <p
+          aria-live="polite"
+          className={`max-w-xl font-cormorant text-lg italic tracking-wide text-[#f2e6cf] transition-opacity duration-700 sm:text-xl ${
+            subtitleVisible ? 'opacity-95' : 'opacity-0'
+          }`}
+        >
+          {beat.subtitle}
+        </p>
 
-        {/* Center Interactive Stage Box */}
-        <div className="my-auto w-full">
-          
-          {/* Act I: The Palace Court & Dialogue */}
-          {scene.id === 'scene-1-court' && scene.dialogue && (
-            <div className="space-y-4 max-w-2xl mx-auto">
-              {scene.dialogue.map((d, idx) => (
-                <div
-                  key={idx}
-                  className={`p-5 rounded-sm backdrop-blur-xl border transition-all ${
-                    idx === 0
-                      ? 'bg-cosmos-midnight/90 border-red-900/40 text-red-100'
-                      : 'bg-cosmos-surface/90 border-gold-antique/40 text-gold-radiant shadow-gold-subtle'
-                  }`}
-                >
-                  <span className="text-xs uppercase tracking-widest font-sans font-bold block mb-1">
-                    {d.speaker}
-                  </span>
-                  <p className="font-cormorant italic text-base leading-relaxed">
-                    "{d.text}"
-                  </p>
-                </div>
-              ))}
-            </div>
-          )}
+        {/* Quiet interaction whisper & subtle progress hairline */}
+        <p className="mt-4 text-[10px] uppercase tracking-[0.26em] text-[#cbbda4]/65">
+          {beat.interactionPrompt}
+        </p>
 
-          {/* Act II: Clearing the Deep Forest Mist of Madhuvana */}
-          {scene.id === 'scene-2-forest' && (
-            <div className="relative max-w-lg mx-auto p-8 rounded-sm bg-cosmos-midnight/80 border border-emerald-500/30 backdrop-blur-xl text-center">
-              <Wind className="w-10 h-10 text-emerald-400 mx-auto mb-3 animate-pulse" />
-              <h3 className="font-cinzel text-lg font-bold text-emerald-200 mb-2">
-                The Dense Wilderness of Madhuvana
-              </h3>
-              <p className="text-xs text-parchment-muted mb-6 font-sans">
-                {mistOpacity > 0.25
-                  ? 'A five-year-old child enters the pitch-dark forest alone. Drag or swipe repeatedly across the mist below to clear his sacred path.'
-                  : 'The holy banks of Yamuna emerge from the darkness.'}
-              </p>
-
-              {/* Interactive Mist Scratch Area */}
-              <div
-                onMouseMove={() => setMistOpacity((prev) => Math.max(0.1, prev - 0.08))}
-                onTouchMove={() => setMistOpacity((prev) => Math.max(0.1, prev - 0.08))}
-                className="w-full h-32 rounded border border-emerald-400/40 bg-emerald-950/40 flex items-center justify-center cursor-pointer relative overflow-hidden"
-              >
-                <div
-                  style={{ opacity: mistOpacity }}
-                  className="absolute inset-0 bg-gradient-to-r from-emerald-900 via-teal-900 to-black transition-opacity duration-200 flex items-center justify-center text-xs text-emerald-300 font-sans tracking-widest uppercase"
-                >
-                  [ Swipe / Drag Cursor Here to Clear Mist: {Math.round((1 - mistOpacity) * 100)}% ]
-                </div>
-                {mistOpacity <= 0.25 && (
-                  <span className="text-xs font-cinzel text-gold-radiant font-bold animate-fade-in">
-                    ✦ The sacred Yamuna river is revealed
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Act III: Chanting the Syllables of the Mantra with Narada */}
-          {scene.id === 'scene-3-narada' && (
-            <div className="max-w-xl mx-auto p-6 sm:p-8 rounded-sm bg-cosmos-midnight/90 border border-gold-antique/50 backdrop-blur-xl text-center shadow-gold-glow">
-              <Sparkles className="w-8 h-8 text-gold-antique mx-auto mb-2 animate-bounce" />
-              <h3 className="font-cinzel text-lg font-bold text-gold-radiant mb-1">
-                The Twelve-Syllable Transmission
-              </h3>
-              <p className="text-xs text-parchment-muted mb-5 font-sans">
-                Sri Narada Muni whispers the sacred Vasudeva mantra. Tap each syllable in divine order:
-              </p>
-
-              {/* Syllable Buttons */}
-              <div className="grid grid-cols-4 sm:grid-cols-6 gap-2 mb-4">
-                {mantraSyllables.map((syl, index) => {
-                  const isChanted = index < syllablesChanted;
-                  const isCurrent = index === syllablesChanted;
-                  return (
-                    <button
-                      key={index}
-                      onClick={() => {
-                        if (isCurrent) {
-                          soundEngine.playBowRelease();
-                          setSyllablesChanted((prev) => prev + 1);
-                        }
-                      }}
-                      className={`py-2 rounded border text-xs font-cinzel font-bold transition-all ${
-                        isChanted
-                          ? 'bg-gold-antique text-cosmos-void border-gold-antique shadow-gold-subtle'
-                          : isCurrent
-                          ? 'bg-cosmos-surface border-gold-radiant text-gold-light animate-pulse scale-105'
-                          : 'bg-cosmos-abyss/40 border-cosmos-border/50 text-parchment-muted opacity-50'
-                      }`}
-                    >
-                      {syl}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {syllablesChanted >= mantraSyllables.length && (
-                <div className="text-xs font-sans text-gold-radiant font-medium animate-fade-in">
-                  "Om Namo Bhagavate Vasudevaya" — The mantra reverberates through the forest.
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Act IV: Tapasya & Cosmic Breath Arrested */}
-          {scene.id === 'scene-4-tapasya' && (
-            <div className="max-w-md mx-auto p-6 sm:p-8 rounded-sm bg-cosmos-midnight/95 border border-red-500/40 backdrop-blur-xl text-center shadow-[0_0_40px_rgba(240,113,103,0.25)]">
-              <Flame className="w-8 h-8 text-red-400 mx-auto mb-2 animate-pulse" />
-              <h3 className="font-cinzel text-lg font-bold text-red-200 mb-1">
-                Tapasya: Arresting the Cosmic Breath
-              </h3>
-              <p className="text-xs text-parchment-muted mb-5 font-sans">
-                Standing on one leg, Dhruva retains his breath in total meditation. Hold down the button below to arrest the cosmic motion.
-              </p>
-
-              <button
-                onMouseDown={() => setIsHoldingBreath(true)}
-                onMouseUp={() => setIsHoldingBreath(false)}
-                onTouchStart={() => setIsHoldingBreath(true)}
-                onTouchEnd={() => setIsHoldingBreath(false)}
-                className="w-full py-4 rounded border border-red-400/60 bg-red-950/50 hover:bg-red-900/50 active:scale-95 transition-all text-xs font-cinzel font-bold tracking-widest uppercase text-red-100 select-none touch-none shadow-gold-subtle"
-              >
-                {breathHoldProgress >= 0.95
-                  ? '✦ COSMIC BREATH ARRESTED'
-                  : isHoldingBreath
-                  ? `Holding Breath... ${Math.round(breathHoldProgress * 100)}%`
-                  : 'Press and Hold to Meditate'}
-              </button>
-
-              <div className="w-full bg-cosmos-void h-1.5 rounded-full mt-4 overflow-hidden border border-cosmos-border">
-                <div
-                  style={{ width: `${breathHoldProgress * 100}%` }}
-                  className="h-full bg-gradient-to-r from-red-600 via-orange-400 to-gold-radiant transition-all duration-75"
-                />
-              </div>
-            </div>
-          )}
-
-          {/* Act V: The Eternal Pole Star (Dhruva-Loka) */}
-          {scene.id === 'scene-5-darshan' && (
-            <div className="max-w-xl mx-auto p-6 sm:p-8 rounded-sm bg-cosmos-midnight/90 border border-sky-400/40 backdrop-blur-xl text-center shadow-[0_0_50px_rgba(74,163,223,0.3)]">
-              <Compass className="w-8 h-8 text-sky-300 mx-auto mb-2 animate-spin duration-1000" />
-              <h3 className="font-cinzel text-xl font-bold text-sky-100 mb-1">
-                Dhruva-Loka • The Pivot of the Heavens
-              </h3>
-              <p className="text-xs text-parchment-light leading-relaxed mb-4 font-sans">
-                Touched by the Lord's divine conch, Dhruva attained the supreme eternal realm around which the Saptarishi and celestial galaxies revolve without fail.
-              </p>
-              <div className="inline-block p-3 rounded border border-sky-400/30 bg-sky-950/40 text-[11px] text-sky-200 font-sans">
-                "Searching for mere broken glass, I have found the supreme diamond."
-              </div>
-            </div>
-          )}
-
-          {/* Narration Quote Box */}
-          <div className="mt-6 p-4 rounded-sm bg-cosmos-abyss/80 border border-cosmos-border/70 max-w-2xl mx-auto text-center">
-            <p className="font-cormorant italic text-sm sm:text-base text-parchment-light leading-relaxed">
-              "{scene.narration}"
-            </p>
+        {beat.beatId !== 'polestar' ? (
+          <div className="mt-3 h-px w-24 overflow-hidden bg-white/15">
+            <div
+              className="h-full bg-[#e6c993] transition-[width] duration-150"
+              style={{ width: `${Math.round(beatProgress * 100)}%` }}
+            />
           </div>
-        </div>
-
-        {/* Bottom Navigation & Progression Controls */}
-        <div className="pb-4 flex items-center justify-between border-t border-cosmos-border/60 pt-4">
-          <button
-            onClick={handlePrevScene}
-            disabled={currentSceneIndex === 0}
-            className={`flex items-center space-x-1.5 px-4 py-2 rounded-sm text-xs font-sans transition-all ${
-              currentSceneIndex === 0
-                ? 'opacity-30 cursor-not-allowed text-parchment-muted'
-                : 'border border-cosmos-border text-parchment hover:border-gold-antique hover:text-gold-light'
+        ) : (
+          <div
+            className={`pointer-events-auto mt-5 transition-opacity duration-700 ${
+              hasRotatedSky || reducedMotion ? 'opacity-100' : 'opacity-55'
             }`}
+            onPointerDown={(e) => e.stopPropagation()}
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Previous Act</span>
-          </button>
-
-          {/* Scene Step Indicators */}
-          <div className="flex items-center space-x-2">
-            {DHRUVA_CINEMATIC_STORY.scenes.map((s, idx) => (
-              <button
-                key={s.id}
-                onClick={() => setCurrentSceneIndex(idx)}
-                className={`w-2.5 h-2.5 rounded-full transition-all ${
-                  idx === currentSceneIndex
-                    ? 'bg-gold-radiant scale-125 shadow-gold-subtle'
-                    : idx < currentSceneIndex
-                    ? 'bg-gold-deep'
-                    : 'bg-cosmos-border'
-                }`}
-                title={s.stageName}
-              />
-            ))}
-          </div>
-
-          {currentSceneIndex < DHRUVA_CINEMATIC_STORY.scenes.length - 1 ? (
             <button
-              onClick={handleNextScene}
-              disabled={!isInteractionCompleted()}
-              className={`flex items-center space-x-2 px-5 py-2 rounded-sm text-xs font-cinzel font-bold tracking-wider uppercase transition-all ${
-                isInteractionCompleted()
-                  ? 'bg-gradient-to-r from-gold-deep via-gold-antique to-bronze-warm text-cosmos-void shadow-gold-subtle hover:brightness-110'
-                  : 'bg-cosmos-surface border border-cosmos-border text-parchment-muted cursor-not-allowed opacity-60'
-              }`}
+              type="button"
+              onClick={handleLeaveScene}
+              className="inline-flex items-center gap-2 border border-[#e6c993]/55 bg-[#060e1d]/65 px-6 py-2.5 font-cinzel text-[11px] uppercase tracking-[0.24em] text-[#f5ebd6] transition hover:border-[#f5ebd6] hover:bg-[#e6c993]/15"
             >
-              <span>Next Act</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          ) : (
-            <button
-              onClick={onBackToGateway}
-              className="flex items-center space-x-2 px-5 py-2 rounded-sm bg-gradient-to-r from-gold-deep via-gold-antique to-bronze-warm text-cosmos-void font-cinzel font-bold text-xs tracking-wider uppercase shadow-gold-subtle hover:brightness-110 transition-all"
-            >
+              <Anchor size={13} strokeWidth={1.5} />
               <span>Return to Boat</span>
-              <RotateCcw className="w-3.5 h-3.5" />
             </button>
-          )}
+          </div>
+        )}
+
+        {/* Quiet 5-beat dot indicator (allows gentle revisit without Next/Prev buttons) */}
+        <div
+          className="pointer-events-auto mt-5 flex items-center gap-2.5"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {DHRUVA_CINEMATIC_STORY.scenes.map((s, idx) => (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => advanceToBeat(idx)}
+              aria-label={s.stageName}
+              title={s.stageName}
+              className={`h-1.5 rounded-full transition-all duration-300 ${
+                idx === beatIndex
+                  ? 'w-5 bg-[#e6c993]'
+                  : idx < beatIndex
+                  ? 'w-1.5 bg-[#e6c993]/45'
+                  : 'w-1.5 bg-white/20 hover:bg-white/40'
+              }`}
+            />
+          ))}
         </div>
       </div>
 
-      {/* 4. Scriptural Drawer (Shruti-Drishti) */}
+      {/* 4. Scriptural Sources Drawer — all verses, narration, references & source layers live here */}
       <ScripturalDrawer
         isOpen={isDrawerOpen}
         onClose={() => setIsDrawerOpen(false)}
-        title={DHRUVA_CINEMATIC_STORY.title}
-        devanagariTitle={scene.stageName}
-        sanskritVerse={formatVerseForDisplay(scene.sanskritVerse, scene.verified)}
-        sourceText={formatReferenceForDisplay(scene.scriptureReference, scene.verified)}
-        traditionalPurport="The spiritual determination of Dhruva Maharaj represents pure unalloyed resolve (Dridha-Sankalpa). Guided by the bona fide spiritual master Narada Muni, his five-month austerity transformed material hurt into transcendental surrender."
-        philosophicalContext="Recorded in Canto 4 of the Srimad Bhagavatam and Book 1 of the Vishnu Purana. The story illustrates that supreme devotion requires sincerity of heart, which transcends age, status, and material qualification."
+        title={`${DHRUVA_CINEMATIC_STORY.title} — ${beat.stageName}`}
+        devanagariTitle={beat.devanagariTitle}
+        sanskritVerse={beat.sanskritVerse}
+        sourceText={beat.scriptureReference}
+        verified={beat.verified}
+        sourceUrl={beat.sourceUrl}
+        narration={beat.narration}
+        sourceLayers={beat.sourceLayers}
       />
     </div>
   );
 };
-

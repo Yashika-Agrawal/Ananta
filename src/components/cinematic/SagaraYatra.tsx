@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Anchor, Compass, Info, Volume2, VolumeX, X } from 'lucide-react';
 import { getDestinationById, sagaraDestinations } from '../../data/sagaraDestinations';
 import { SagaraOceanScene, SailingControlsInput } from './SagaraOceanScene';
-import { DhruvaCinematicExperience } from './DhruvaCinematicExperience';
+import { resolveStoryScene } from '../../world/sceneRegistry';
 import { soundEngine } from '../../services/soundEngine';
 import {
   BoatSnapshot,
@@ -493,12 +493,20 @@ export const SagaraYatra: React.FC<SagaraYatraProps> = ({
         </>
       )}
 
-      {/* 5. Story Scene Overlay (WebGL ocean remains mounted & paused beneath) */}
-      {world.phase === 'in-scene' && world.activeDestinationId === 'dhruva-maharaj' && (
-        <div className="fixed inset-0 z-40 animate-fade-in">
-          <DhruvaCinematicExperience onBackToGateway={handleReturnToBoat} />
-        </div>
-      )}
+      {/* 5. Story Scene Overlay via Scene Registry (WebGL ocean remains mounted & paused beneath) */}
+      {world.phase === 'in-scene' && (() => {
+        const activeDest = getDestinationById(world.activeDestinationId);
+        const SceneComponent = resolveStoryScene(activeDest?.sceneId);
+        if (!SceneComponent) return null;
+        return (
+          <div className="fixed inset-0 z-40 animate-fade-in">
+            <SceneComponent
+              reducedMotion={reducedMotion}
+              onReturnToBoat={handleReturnToBoat}
+            />
+          </div>
+        );
+      })()}
 
       {/* 6. "About this journey" Overlay (Framing Note + Accessibility + Replay) */}
       {showAbout && (

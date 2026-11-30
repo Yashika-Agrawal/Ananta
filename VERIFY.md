@@ -8,13 +8,15 @@ Please review each entry below against **Gita Press** or **Vedabase** (or anothe
 
 ## 1. `src/data/dhruvaExperience.ts`
 
-| Scene | Line | Current Citation (unverified) | Status |
+| Beat / Scene | Line | Current Citation (unverified) | Status |
 | --- | --- | --- | --- |
-| `scene-1-court` (Act I) | `56`–`58` | `Srimad Bhagavatam 4.8.10–14` / inline `(SB 4.8.10)` | `verified: false` |
-| `scene-2-forest` (Act II) | `80`–`82` | `Srimad Bhagavatam 4.8.42` / inline `(SB 4.8.42)` | `verified: false` |
-| `scene-3-narada` (Act III) | `94`–`96` | `Srimad Bhagavatam 4.8.54` | `verified: false` |
-| `scene-4-tapasya` (Act IV) | `108`–`110` | `Srimad Bhagavatam 4.8.71–80` / inline `(SB 4.8.80)` | `verified: false` |
-| `scene-5-darshan` (Act V) | `122`–`124` | `Srimad Bhagavatam 4.9.1–26` / inline `(SB 4.9.1)` | `verified: false` |
+| `scene-1-court` (Beat 1: The Court) | `88`–`90` | `Srimad Bhagavatam 4.8.10–14` / inline `(SB 4.8.10)` | `verified: false` |
+| `scene-2-forest` (Beat 2: Madhuvana) | `146`–`148` | `Srimad Bhagavatam 4.8.42` / inline `(SB 4.8.42)` | `verified: false` |
+| `scene-3-narada` (Beat 3: Narada) | `186`–`188` | `Srimad Bhagavatam 4.8.54` | `verified: false` |
+| `scene-4-tapasya` (Beat 4: Tapasya) | `234`–`236` | `Srimad Bhagavatam 4.8.71–80` / inline `(SB 4.8.80)` | `verified: false` |
+| `scene-5-darshan` (Beat 5: The Pole Star) | `281`–`283` | `Srimad Bhagavatam 4.9.1–26` / inline `(SB 4.9.1)` | `verified: false` |
+
+*(Also review the `retelling`, `other-scripture` Vishnu Purana variant, and `commentary` entries in `sourceLayers` inside [dhruvaExperience.ts](file:///Users/yashikaagrawal/Development/Ananta/src/data/dhruvaExperience.ts), which are marked `needsReview: true`.)*
 
 ## 2. `src/data/stories.ts`
 

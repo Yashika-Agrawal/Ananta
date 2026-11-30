@@ -6,13 +6,47 @@
 
 const DEFAULT_MASTER_GAIN = 0.5;
 
+export interface AudioSettingsState {
+  muted: boolean;
+  musicEnabled: boolean;
+  narrationEnabled: boolean;
+  unlocked: boolean;
+}
+
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private isMuted: boolean = false;
+  private musicEnabled: boolean = true;
+  private narrationEnabled: boolean = true;
+  private unlocked: boolean = false;
   private masterGain: GainNode | null = null;
   private ambientNoiseGain: GainNode | null = null;
   private ambientNoiseSource: AudioBufferSourceNode | null = null;
   private listeners: Set<(muted: boolean) => void> = new Set();
+  private stateListeners: Set<(state: AudioSettingsState) => void> = new Set();
+
+  // Per-beat scene soundscape nodes
+  private sceneBeatNodes: {
+    gain: GainNode | null;
+    droneA: OscillatorNode | null;
+    droneB: OscillatorNode | null;
+    noise: AudioBufferSourceNode | null;
+    noiseFilter: BiquadFilterNode | null;
+    noiseGain: GainNode | null;
+    beatId: string | null;
+  } = {
+    gain: null,
+    droneA: null,
+    droneB: null,
+    noise: null,
+    noiseFilter: null,
+    noiseGain: null,
+    beatId: null,
+  };
+
+  // Single active voice-over player (/audio/vo/<id>.mp3)
+  private activeVoAudio: HTMLAudioElement | null = null;
+  private voRequestToken = 0;
   private warpNoise: AudioBufferSourceNode | null = null;
   private warpFilter: BiquadFilterNode | null = null;
   private warpNoiseGain: GainNode | null = null;
@@ -57,10 +91,21 @@ class SoundEngine {
     if (typeof window === 'undefined') return false;
     try {
       this.initContext();
-      return Boolean(this.ctx);
+      this.unlocked = Boolean(this.ctx);
+      this.notify();
+      return this.unlocked;
     } catch {
       return false;
     }
+  }
+
+  public getState(): AudioSettingsState {
+    return {
+      muted: this.isMuted,
+      musicEnabled: this.musicEnabled,
+      narrationEnabled: this.narrationEnabled,
+      unlocked: this.unlocked,
+    };
   }
 
   public getMuted(): boolean {
@@ -72,8 +117,42 @@ class SoundEngine {
     return () => this.listeners.delete(listener);
   }
 
+  public subscribeState(listener: (state: AudioSettingsState) => void): () => void {
+    this.stateListeners.add(listener);
+    return () => this.stateListeners.delete(listener);
+  }
+
   private notify() {
     this.listeners.forEach((listener) => listener(this.isMuted));
+    const snapshot = this.getState();
+    this.stateListeners.forEach((listener) => listener(snapshot));
+  }
+
+  public toggleMusic(): boolean {
+    this.musicEnabled = !this.musicEnabled;
+    if (this.ctx) {
+      const now = this.ctx.currentTime;
+      if (this.sceneBeatNodes.gain) {
+        this.sceneBeatNodes.gain.gain.setTargetAtTime(this.musicEnabled ? 1 : 0.0001, now, 0.15);
+      }
+      if (this.oceanSurfGain) {
+        this.oceanSurfGain.gain.setTargetAtTime(this.musicEnabled ? 0.16 : 0.0001, now, 0.15);
+      }
+      if (this.windGain) {
+        this.windGain.gain.setTargetAtTime(this.musicEnabled ? 0.06 : 0.0001, now, 0.15);
+      }
+    }
+    this.notify();
+    return this.musicEnabled;
+  }
+
+  public toggleNarration(): boolean {
+    this.narrationEnabled = !this.narrationEnabled;
+    if (!this.narrationEnabled) {
+      this.stopVoiceOver();
+    }
+    this.notify();
+    return this.narrationEnabled;
   }
 
   public unmute() {
@@ -90,6 +169,7 @@ class SoundEngine {
       this.masterGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
     }
     this.stopNarration();
+    this.stopVoiceOver();
     this.notify();
   }
 
@@ -442,7 +522,7 @@ class SoundEngine {
     const now = this.ctx.currentTime;
     const speed = Math.max(0, Math.min(1, params.speed));
     const proximity = Math.max(0, Math.min(1, params.proximity));
-    const sceneDuck = params.inScene ? 0.35 : 1;
+    const sceneDuck = (params.inScene ? 0.12 : 1) * (this.musicEnabled ? 1 : 0);
 
     this.oceanSurfFilter?.frequency.setTargetAtTime(240 + speed * 260, now, 0.25);
     this.oceanSurfGain?.gain.setTargetAtTime((0.15 + speed * 0.1) * sceneDuck, now, 0.3);
@@ -525,7 +605,7 @@ class SoundEngine {
 
   /** Warm low resonance when mooring at a story shore. */
   public playDockChime() {
-    if (this.isMuted) return;
+    if (this.isMuted || !this.musicEnabled || !this.unlocked) return;
     this.initContext();
     if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
@@ -544,6 +624,231 @@ class SoundEngine {
       osc.start(now);
       osc.stop(now + 4.0);
     });
+  }
+
+  /**
+   * Layered per-beat soundscape for story scenes (court, madhuvana, narada, tapasya, polestar).
+   * Starts only if audio was unlocked by Begin; cancels cleanly on beat switch or scene exit.
+   */
+  public setBeatSoundscape(beatId: 'court' | 'madhuvana' | 'narada' | 'tapasya' | 'polestar') {
+    if (!this.unlocked || typeof window === 'undefined') return;
+    this.initContext();
+    if (!this.ctx || !this.masterGain) return;
+
+    const presets: Record<
+      typeof beatId,
+      { f1: number; f2: number; noiseCutoff: number; noiseLevel: number; droneLevel: number }
+    > = {
+      court: { f1: 98.0, f2: 146.83, noiseCutoff: 240, noiseLevel: 0.045, droneLevel: 0.022 },
+      madhuvana: { f1: 110.0, f2: 164.81, noiseCutoff: 420, noiseLevel: 0.075, droneLevel: 0.025 },
+      narada: { f1: 130.81, f2: 196.0, noiseCutoff: 320, noiseLevel: 0.032, droneLevel: 0.034 },
+      tapasya: { f1: 82.41, f2: 123.47, noiseCutoff: 190, noiseLevel: 0.04, droneLevel: 0.03 },
+      polestar: { f1: 146.83, f2: 293.66, noiseCutoff: 520, noiseLevel: 0.025, droneLevel: 0.028 },
+    };
+
+    const preset = presets[beatId];
+    const now = this.ctx.currentTime;
+
+    if (!this.sceneBeatNodes.gain) {
+      const bus = this.ctx.createGain();
+      bus.gain.setValueAtTime(0.0001, now);
+      bus.gain.linearRampToValueAtTime(this.musicEnabled ? 1 : 0.0001, now + 1.2);
+      bus.connect(this.masterGain);
+
+      const droneA = this.ctx.createOscillator();
+      droneA.type = 'sine';
+      droneA.frequency.setValueAtTime(preset.f1, now);
+      const droneAGain = this.ctx.createGain();
+      droneAGain.gain.setValueAtTime(preset.droneLevel, now);
+      droneA.connect(droneAGain);
+      droneAGain.connect(bus);
+      droneA.start(now);
+
+      const droneB = this.ctx.createOscillator();
+      droneB.type = 'triangle';
+      droneB.frequency.setValueAtTime(preset.f2, now);
+      const droneBFilter = this.ctx.createBiquadFilter();
+      droneBFilter.type = 'lowpass';
+      droneBFilter.frequency.setValueAtTime(480, now);
+      const droneBGain = this.ctx.createGain();
+      droneBGain.gain.setValueAtTime(preset.droneLevel * 0.45, now);
+      droneB.connect(droneBFilter);
+      droneBFilter.connect(droneBGain);
+      droneBGain.connect(bus);
+      droneB.start(now);
+
+      // Soft pink noise bed for room/forest air
+      const length = this.ctx.sampleRate * 3;
+      const buffer = this.ctx.createBuffer(1, length, this.ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      let b0 = 0, b1 = 0, b2 = 0;
+      for (let i = 0; i < length; i += 1) {
+        const w = Math.random() * 2 - 1;
+        b0 = 0.99886 * b0 + w * 0.0555179;
+        b1 = 0.99332 * b1 + w * 0.0750759;
+        b2 = 0.969 * b2 + w * 0.153852;
+        data[i] = (b0 + b1 + b2) * 0.04;
+      }
+
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = buffer;
+      noise.loop = true;
+
+      const noiseFilter = this.ctx.createBiquadFilter();
+      noiseFilter.type = 'lowpass';
+      noiseFilter.frequency.setValueAtTime(preset.noiseCutoff, now);
+
+      const noiseGain = this.ctx.createGain();
+      noiseGain.gain.setValueAtTime(preset.noiseLevel, now);
+
+      noise.connect(noiseFilter);
+      noiseFilter.connect(noiseGain);
+      noiseGain.connect(bus);
+      noise.start(now);
+
+      this.sceneBeatNodes = {
+        gain: bus,
+        droneA,
+        droneB,
+        noise,
+        noiseFilter,
+        noiseGain,
+        beatId,
+      };
+      return;
+    }
+
+    // Smooth crossfade to new beat's frequencies & filter
+    this.sceneBeatNodes.beatId = beatId;
+    this.sceneBeatNodes.droneA?.frequency.setTargetAtTime(preset.f1, now, 0.55);
+    this.sceneBeatNodes.droneB?.frequency.setTargetAtTime(preset.f2, now, 0.55);
+    this.sceneBeatNodes.noiseFilter?.frequency.setTargetAtTime(preset.noiseCutoff, now, 0.45);
+    this.sceneBeatNodes.noiseGain?.gain.setTargetAtTime(preset.noiseLevel, now, 0.45);
+    this.sceneBeatNodes.gain.gain.setTargetAtTime(this.musicEnabled ? 1 : 0.0001, now, 0.35);
+  }
+
+  /** Quiets the beat ambience smoothly as the visitor holds stillness in Tapasya (0..1). */
+  public setBeatStillness(stillness: number) {
+    if (!this.ctx || !this.sceneBeatNodes.gain) return;
+    const now = this.ctx.currentTime;
+    const s = Math.max(0, Math.min(1, stillness));
+    const targetGain = this.musicEnabled ? Math.max(0.18, 1 - s * 0.78) : 0.0001;
+    this.sceneBeatNodes.gain.gain.setTargetAtTime(targetGain, now, 0.25);
+    this.sceneBeatNodes.noiseFilter?.frequency.setTargetAtTime(190 - s * 110, now, 0.25);
+  }
+
+  /** Soft plucked veena harmonic overtone for Beat 3 (Narada). */
+  public playVeenaHarmonic(step = 0) {
+    if (this.isMuted || !this.musicEnabled || !this.unlocked) return;
+    this.initContext();
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const scale = [261.63, 293.66, 329.63, 392.0, 440.0, 523.25];
+    const freq = scale[step % scale.length];
+
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, now);
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(freq * 4, now);
+    filter.frequency.exponentialRampToValueAtTime(freq * 1.1, now + 2.4);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.075, now + 0.025);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 2.6);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 2.8);
+  }
+
+  /**
+   * Plays an optional voice-over file from /audio/vo/<voId>.mp3 if present.
+   * One narration at a time; cancels cleanly on beat change or scene exit.
+   * Silent if the file is missing (never falls back to SpeechSynthesis).
+   */
+  public playVoiceOver(voId: string) {
+    this.stopVoiceOver();
+    if (!this.unlocked || this.isMuted || !this.narrationEnabled || typeof window === 'undefined') {
+      return;
+    }
+
+    const token = ++this.voRequestToken;
+    const url = `/audio/vo/${encodeURIComponent(voId)}.mp3`;
+
+    void fetch(url, { method: 'HEAD' })
+      .then((response) => {
+        if (token !== this.voRequestToken) return;
+        const contentType = response.headers.get('content-type') || '';
+        if (!response.ok || contentType.includes('text/html')) return;
+
+        const audio = new Audio(url);
+        audio.volume = 0.85;
+        this.activeVoAudio = audio;
+        audio.onended = () => {
+          if (this.activeVoAudio === audio) {
+            this.activeVoAudio = null;
+          }
+        };
+        void audio.play().catch(() => {
+          // Autoplay or missing file — stay silent with subtitles
+        });
+      })
+      .catch(() => {
+        // Missing VO asset — stay silent with subtitles
+      });
+  }
+
+  public stopVoiceOver() {
+    this.voRequestToken += 1;
+    if (this.activeVoAudio) {
+      try {
+        this.activeVoAudio.pause();
+        this.activeVoAudio.currentTime = 0;
+      } catch {
+        // ignore
+      }
+      this.activeVoAudio = null;
+    }
+  }
+
+  /** Stops all story scene soundscapes and voice-over cleanly on scene exit. */
+  public stopSceneAudio(fadeSeconds = 0.5) {
+    this.stopVoiceOver();
+    if (!this.ctx || !this.sceneBeatNodes.gain) return;
+    const now = this.ctx.currentTime;
+    const refs = { ...this.sceneBeatNodes };
+    this.sceneBeatNodes = {
+      gain: null,
+      droneA: null,
+      droneB: null,
+      noise: null,
+      noiseFilter: null,
+      noiseGain: null,
+      beatId: null,
+    };
+
+    refs.gain?.gain.setTargetAtTime(0.0001, now, fadeSeconds * 0.35);
+    window.setTimeout(() => {
+      try {
+        refs.droneA?.stop();
+        refs.droneB?.stop();
+        refs.noise?.stop();
+      } catch {
+        // already stopped
+      }
+      refs.droneA?.disconnect();
+      refs.droneB?.disconnect();
+      refs.noise?.disconnect();
+      refs.noiseFilter?.disconnect();
+      refs.noiseGain?.disconnect();
+      refs.gain?.disconnect();
+    }, fadeSeconds * 1000);
   }
 }
 
