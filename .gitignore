@@ -29,3 +29,7 @@ dist-ssr
 .env.*
 !.env.example
 
+# Source art files (kept out of git and public/)
+art-source/
+
+

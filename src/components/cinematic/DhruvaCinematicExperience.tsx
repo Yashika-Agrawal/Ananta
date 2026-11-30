@@ -3,6 +3,7 @@ import {
   Anchor,
   ArrowLeft,
   BookOpen,
+  ChevronUp,
   Headphones,
   Music,
   Volume2,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react';
 import { DHRUVA_CINEMATIC_STORY } from '../../data/dhruvaExperience';
 import { AudioSettingsState, soundEngine } from '../../services/soundEngine';
+import { BeatGestureEvent, useBeatGesture } from '../../hooks/useBeatGesture';
 import { DepthScene, DepthSceneInteractionState } from './DepthScene';
 import { ScripturalDrawer } from './ScripturalDrawer';
 
@@ -22,16 +24,21 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
   reducedMotion = false,
   onReturnToBoat,
 }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+
   const [beatIndex, setBeatIndex] = useState(0);
   const [subtitleVisible, setSubtitleVisible] = useState(false);
+  const [showGhostHint, setShowGhostHint] = useState(true);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [usingTempAsset, setUsingTempAsset] = useState(false);
   const [webglFailed, setWebglFailed] = useState(false);
   const [audioState, setAudioState] = useState<AudioSettingsState>(() => soundEngine.getState());
-  const [beatProgress, setBeatProgress] = useState(0); // 0..1 subtle hairline indicator
+  const [beatProgress, setBeatProgress] = useState(0);
   const [hasRotatedSky, setHasRotatedSky] = useState(false);
 
   const beat = DHRUVA_CINEMATIC_STORY.scenes[beatIndex];
+  const beatIndexRef = useRef(beatIndex);
+  beatIndexRef.current = beatIndex;
 
   const interactionRef = useRef<DepthSceneInteractionState>({
     pointerX: 0,
@@ -43,10 +50,11 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
     skyRotation: 0,
   });
 
-  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
-  const isHoldingRef = useRef(false);
-  const isReachingSoundRef = useRef(false);
+  const isPressedRef = useRef(false);
   const advancingRef = useRef(false);
+  const backAccumRef = useRef(0);
+  const lastActivityAtRef = useRef(performance.now());
+  const lastStepSoundAtRef = useRef(0);
   const veenaNoteIndexRef = useRef(0);
   const lastVeenaAtRef = useRef(0);
 
@@ -59,25 +67,204 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
     };
   }, []);
 
-  const advanceToBeat = useCallback((nextIdx: number) => {
-    if (advancingRef.current) return;
-    if (nextIdx < 0 || nextIdx >= DHRUVA_CINEMATIC_STORY.scenes.length) return;
-    advancingRef.current = true;
-    setSubtitleVisible(false);
-    soundEngine.stopVoiceOver();
+  const markActivity = useCallback(() => {
+    lastActivityAtRef.current = performance.now();
+    setShowGhostHint(false);
+  }, []);
 
-    window.setTimeout(() => {
-      setBeatIndex(nextIdx);
-      setBeatProgress(0);
-      isHoldingRef.current = false;
-      isReachingSoundRef.current = false;
-      interactionRef.current.followProgress = 0;
-      interactionRef.current.mistClearProgress = 0;
-      interactionRef.current.soundReachProgress = 0;
-      interactionRef.current.stillnessProgress = 0;
-      advancingRef.current = false;
-    }, reducedMotion ? 120 : 650);
-  }, [reducedMotion]);
+  // Re-show the ghost gesture hint after 5 seconds of idle
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      if (isDrawerOpen || advancingRef.current) return;
+      if (performance.now() - lastActivityAtRef.current >= 5000) {
+        setShowGhostHint(true);
+      }
+    }, 600);
+    return () => window.clearInterval(interval);
+  }, [isDrawerOpen]);
+
+  const lockMomentumRef = useRef<(ms?: number) => void>(() => {});
+
+  const transitionToBeat = useCallback(
+    (nextIdx: number) => {
+      if (advancingRef.current) return;
+      if (nextIdx < 0 || nextIdx >= DHRUVA_CINEMATIC_STORY.scenes.length) return;
+      advancingRef.current = true;
+      lockMomentumRef.current(980);
+      setSubtitleVisible(false);
+      setShowGhostHint(false);
+      soundEngine.stopVoiceOver();
+
+      window.setTimeout(() => {
+        setBeatIndex(nextIdx);
+        setBeatProgress(0);
+        backAccumRef.current = 0;
+        isPressedRef.current = false;
+        interactionRef.current.followProgress = 0;
+        interactionRef.current.mistClearProgress = 0;
+        interactionRef.current.soundReachProgress = 0;
+        interactionRef.current.stillnessProgress = 0;
+        lastActivityAtRef.current = performance.now();
+        setShowGhostHint(true);
+        advancingRef.current = false;
+      }, reducedMotion ? 120 : 620);
+    },
+    [reducedMotion],
+  );
+
+  // Unified gesture intent handler (scroll, touch swipe, drag, keyboard)
+  const handleIntent = useCallback(
+    (event: BeatGestureEvent) => {
+      if (isDrawerOpen || advancingRef.current) return;
+      const idx = beatIndexRef.current;
+      const currentBeat = DHRUVA_CINEMATIC_STORY.scenes[idx];
+      markActivity();
+
+      // Going BACK to previous beat (swipe down / scroll up / ArrowUp)
+      if (event.direction === 'back') {
+        if (idx === 0) {
+          // On Beat 1, pulling back gently recedes follow progress
+          interactionRef.current.followProgress = Math.max(
+            0,
+            interactionRef.current.followProgress - 0.12 * Math.max(0.35, event.velocity),
+          );
+          setBeatProgress(interactionRef.current.followProgress);
+          return;
+        }
+        backAccumRef.current += Math.max(0.35, event.velocity);
+        if (backAccumRef.current >= 0.85 || event.source === 'key') {
+          backAccumRef.current = 0;
+          transitionToBeat(idx - 1);
+        }
+        return;
+      }
+
+      // FORWARD intent
+      backAccumRef.current = 0;
+      const impulse = Math.max(0.28, event.velocity);
+
+      if (currentBeat.beatId === 'court') {
+        const gain = event.source === 'key' ? 0.24 : 0.16 * impulse;
+        interactionRef.current.followProgress = Math.min(
+          1,
+          interactionRef.current.followProgress + gain,
+        );
+        setBeatProgress(interactionRef.current.followProgress);
+
+        const now = performance.now();
+        if (now - lastStepSoundAtRef.current > 420) {
+          lastStepSoundAtRef.current = now;
+          soundEngine.playStepClothCue();
+        }
+
+        if (interactionRef.current.followProgress >= 1) {
+          transitionToBeat(1);
+        }
+      } else if (currentBeat.beatId === 'madhuvana') {
+        const gain = event.source === 'key' ? 0.22 : 0.14 * impulse;
+        interactionRef.current.mistClearProgress = Math.min(
+          1,
+          interactionRef.current.mistClearProgress + gain,
+        );
+        setBeatProgress(interactionRef.current.mistClearProgress);
+        if (interactionRef.current.mistClearProgress >= 1) {
+          transitionToBeat(2);
+        }
+      } else if (currentBeat.beatId === 'narada') {
+        // Intentional movement toward the sound advances Beat 3
+        const gain = event.source === 'key' ? 0.22 : 0.15 * impulse;
+        interactionRef.current.soundReachProgress = Math.min(
+          1,
+          interactionRef.current.soundReachProgress + gain,
+        );
+        setBeatProgress(interactionRef.current.soundReachProgress);
+        const now = performance.now();
+        if (now - lastVeenaAtRef.current > 700) {
+          lastVeenaAtRef.current = now;
+          soundEngine.playVeenaHarmonic(veenaNoteIndexRef.current++);
+        }
+        if (interactionRef.current.soundReachProgress > 0.28) {
+          setSubtitleVisible(true);
+        }
+        if (interactionRef.current.soundReachProgress >= 1) {
+          transitionToBeat(3);
+        }
+      } else if (currentBeat.beatId === 'tapasya' && reducedMotion) {
+        // Reduced-motion accessible alternative for hold-to-still
+        interactionRef.current.stillnessProgress = Math.min(
+          1,
+          interactionRef.current.stillnessProgress + 0.25,
+        );
+        setBeatProgress(interactionRef.current.stillnessProgress);
+        soundEngine.setBeatStillness(interactionRef.current.stillnessProgress);
+        if (interactionRef.current.stillnessProgress >= 1) {
+          soundEngine.playDiscoveryChime();
+          transitionToBeat(4);
+        }
+      } else if (currentBeat.beatId === 'polestar') {
+        interactionRef.current.skyRotation += impulse * 0.22;
+        setHasRotatedSky(true);
+      }
+    },
+    [isDrawerOpen, markActivity, reducedMotion, transitionToBeat],
+  );
+
+  const handleHorizontalDrag = useCallback(
+    (deltaX: number) => {
+      if (isDrawerOpen || advancingRef.current) return;
+      const currentBeat = DHRUVA_CINEMATIC_STORY.scenes[beatIndexRef.current];
+      markActivity();
+
+      if (currentBeat.beatId === 'madhuvana') {
+        // Sweeping lantern across the mist on drag/touch
+        interactionRef.current.mistClearProgress = Math.min(
+          1,
+          interactionRef.current.mistClearProgress + Math.abs(deltaX) * 0.0022,
+        );
+        setBeatProgress(interactionRef.current.mistClearProgress);
+        if (interactionRef.current.mistClearProgress >= 1) {
+          transitionToBeat(2);
+        }
+      } else if (currentBeat.beatId === 'polestar') {
+        interactionRef.current.skyRotation += deltaX * 0.0055;
+        if (Math.abs(interactionRef.current.skyRotation) > 0.16) {
+          setHasRotatedSky(true);
+        }
+      }
+    },
+    [isDrawerOpen, markActivity, transitionToBeat],
+  );
+
+  // Pointer movement alone = parallax only (never triggers story progress)
+  const handlePointerMove = useCallback((nx: number, ny: number) => {
+    interactionRef.current.pointerX = nx;
+    interactionRef.current.pointerY = ny;
+  }, []);
+
+  const handlePressChange = useCallback(
+    (pressed: boolean) => {
+      isPressedRef.current = pressed;
+      if (pressed) {
+        markActivity();
+        const currentBeat = DHRUVA_CINEMATIC_STORY.scenes[beatIndexRef.current];
+        if (currentBeat.beatId === 'narada') {
+          soundEngine.playVeenaHarmonic(veenaNoteIndexRef.current++);
+        }
+      }
+    },
+    [markActivity],
+  );
+
+  const { isCoarsePointer, lockMomentum } = useBeatGesture({
+    targetRef: containerRef,
+    disabled: isDrawerOpen,
+    onIntent: handleIntent,
+    onHorizontalDrag: handleHorizontalDrag,
+    onPointerMove: handlePointerMove,
+    onPressChange: handlePressChange,
+  });
+
+  lockMomentumRef.current = lockMomentum;
 
   // Enter beat: update soundscape, optional VO, and fade in single subtitle line
   useEffect(() => {
@@ -86,7 +273,6 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
     soundEngine.setBeatStillness(0);
 
     const fadeInTimer = window.setTimeout(() => setSubtitleVisible(true), reducedMotion ? 60 : 320);
-    // Keep Beat 3 subtitle hidden until the visitor reaches/listens to the veena sound
     if (beat.beatId === 'narada') {
       window.clearTimeout(fadeInTimer);
       setSubtitleVisible(false);
@@ -98,7 +284,7 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
     };
   }, [beat.beatId, beat.voId, reducedMotion]);
 
-  // Smooth continuous loop for holding interactions (Beat 3 reach-sound & Beat 4 stay-still)
+  // Continuous loop: Beat 1 gentle decay when stopped; Beat 3 press-to-listen; Beat 4 press-to-still
   useEffect(() => {
     let raf = 0;
     let last = performance.now();
@@ -110,33 +296,42 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
 
       if (isDrawerOpen || advancingRef.current) return;
 
-      if (beat.beatId === 'narada') {
-        const distFromCenter = Math.hypot(interactionRef.current.pointerX, interactionRef.current.pointerY);
-        const nearSound = isReachingSoundRef.current || distFromCenter < 0.36;
-        if (nearSound) {
+      if (beat.beatId === 'court') {
+        // Only decay gently after 1.8s of complete idle so active scrolling stays silky smooth
+        const idleMs = now - lastActivityAtRef.current;
+        if (idleMs > 1800 && interactionRef.current.followProgress > 0) {
+          interactionRef.current.followProgress = Math.max(
+            0,
+            interactionRef.current.followProgress - dt * 0.1,
+          );
+          setBeatProgress(interactionRef.current.followProgress);
+        }
+      } else if (beat.beatId === 'narada') {
+        // Requires intentional press/hold (hover alone does NOT advance)
+        if (isPressedRef.current) {
           interactionRef.current.soundReachProgress = Math.min(
             1,
-            interactionRef.current.soundReachProgress + dt * 0.34,
+            interactionRef.current.soundReachProgress + dt * 0.36,
           );
-          if (now - lastVeenaAtRef.current > 900) {
+          if (now - lastVeenaAtRef.current > 850) {
             lastVeenaAtRef.current = now;
             soundEngine.playVeenaHarmonic(veenaNoteIndexRef.current++);
           }
-          if (interactionRef.current.soundReachProgress > 0.32) {
+          if (interactionRef.current.soundReachProgress > 0.28) {
             setSubtitleVisible(true);
           }
           setBeatProgress(interactionRef.current.soundReachProgress);
           if (interactionRef.current.soundReachProgress >= 1) {
-            advanceToBeat(3);
+            transitionToBeat(3);
           }
         }
       } else if (beat.beatId === 'tapasya') {
-        if (isHoldingRef.current) {
+        if (isPressedRef.current) {
           interactionRef.current.stillnessProgress = Math.min(
             1,
             interactionRef.current.stillnessProgress + dt * 0.32,
           );
-        } else {
+        } else if (!reducedMotion) {
           interactionRef.current.stillnessProgress = Math.max(
             0,
             interactionRef.current.stillnessProgress - dt * 0.14,
@@ -146,165 +341,43 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
         setBeatProgress(interactionRef.current.stillnessProgress);
         if (interactionRef.current.stillnessProgress >= 1) {
           soundEngine.playDiscoveryChime();
-          advanceToBeat(4);
+          transitionToBeat(4);
         }
       }
     };
 
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [beat.beatId, isDrawerOpen, advanceToBeat]);
-
-  // Wheel & keyboard interactions per beat (accessible without pointer)
-  useEffect(() => {
-    const onWheel = (event: WheelEvent) => {
-      if (isDrawerOpen || advancingRef.current) return;
-      if (beat.beatId === 'court') {
-        event.preventDefault();
-        const delta = Math.abs(event.deltaY) * 0.0018;
-        interactionRef.current.followProgress = Math.min(1, interactionRef.current.followProgress + delta);
-        setBeatProgress(interactionRef.current.followProgress);
-        if (interactionRef.current.followProgress >= 1) advanceToBeat(1);
-      } else if (beat.beatId === 'polestar') {
-        event.preventDefault();
-        interactionRef.current.skyRotation += event.deltaY * 0.0022;
-        setHasRotatedSky(true);
-      }
-    };
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isDrawerOpen) {
-        if (event.key === 'Escape') setIsDrawerOpen(false);
-        return;
-      }
-      if (advancingRef.current) return;
-
-      const key = event.key.toLowerCase();
-      if (beat.beatId === 'court' && (key === 'w' || event.key === 'ArrowUp' || event.key === 'Enter')) {
-        event.preventDefault();
-        interactionRef.current.followProgress = Math.min(1, interactionRef.current.followProgress + 0.22);
-        setBeatProgress(interactionRef.current.followProgress);
-        if (interactionRef.current.followProgress >= 1) advanceToBeat(1);
-      } else if (beat.beatId === 'madhuvana' && (event.key === 'ArrowRight' || event.key === 'ArrowLeft' || event.key === ' ')) {
-        event.preventDefault();
-        interactionRef.current.mistClearProgress = Math.min(1, interactionRef.current.mistClearProgress + 0.18);
-        setBeatProgress(interactionRef.current.mistClearProgress);
-        if (interactionRef.current.mistClearProgress >= 1) advanceToBeat(2);
-      } else if (beat.beatId === 'narada' && (event.key === ' ' || event.key === 'Enter')) {
-        event.preventDefault();
-        isReachingSoundRef.current = true;
-      } else if (beat.beatId === 'tapasya' && (event.key === ' ' || event.key === 'Enter')) {
-        event.preventDefault();
-        isHoldingRef.current = true;
-      } else if (beat.beatId === 'polestar' && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-        event.preventDefault();
-        interactionRef.current.skyRotation += event.key === 'ArrowRight' ? 0.18 : -0.18;
-        setHasRotatedSky(true);
-      }
-    };
-
-    const onKeyUp = (event: KeyboardEvent) => {
-      if (event.key === ' ' || event.key === 'Enter') {
-        isHoldingRef.current = false;
-        isReachingSoundRef.current = false;
-      }
-    };
-
-    window.addEventListener('wheel', onWheel, { passive: false });
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    return () => {
-      window.removeEventListener('wheel', onWheel);
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-    };
-  }, [beat.beatId, isDrawerOpen, advanceToBeat]);
-
-  const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (isDrawerOpen || advancingRef.current) return;
-    dragStartRef.current = { x: event.clientX, y: event.clientY };
-
-    if (beat.beatId === 'tapasya') {
-      isHoldingRef.current = true;
-    } else if (beat.beatId === 'narada') {
-      isReachingSoundRef.current = true;
-      soundEngine.playVeenaHarmonic(veenaNoteIndexRef.current++);
-    }
-  };
-
-  const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    const nx = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-    const ny = ((event.clientY - rect.top) / rect.height) * 2 - 1;
-    const prevX = interactionRef.current.pointerX;
-    const prevY = interactionRef.current.pointerY;
-    interactionRef.current.pointerX = nx;
-    interactionRef.current.pointerY = ny;
-
-    if (isDrawerOpen || advancingRef.current) return;
-
-    // Beat 1: Drag or swipe to follow the child outward
-    if (beat.beatId === 'court' && dragStartRef.current) {
-      const dist = Math.hypot(event.clientX - dragStartRef.current.x, event.clientY - dragStartRef.current.y);
-      dragStartRef.current = { x: event.clientX, y: event.clientY };
-      interactionRef.current.followProgress = Math.min(
-        1,
-        interactionRef.current.followProgress + dist * 0.0032,
-      );
-      setBeatProgress(interactionRef.current.followProgress);
-      if (interactionRef.current.followProgress >= 1) {
-        dragStartRef.current = null;
-        advanceToBeat(1);
-      }
-    }
-
-    // Beat 2: Pointer/touch acts like a lantern sweeping away the mist
-    if (beat.beatId === 'madhuvana') {
-      const moveDelta = Math.hypot(nx - prevX, ny - prevY);
-      if (moveDelta > 0.004) {
-        interactionRef.current.mistClearProgress = Math.min(
-          1,
-          interactionRef.current.mistClearProgress + moveDelta * 0.14,
-        );
-        setBeatProgress(interactionRef.current.mistClearProgress);
-        if (interactionRef.current.mistClearProgress >= 1) {
-          advanceToBeat(2);
-        }
-      }
-    }
-
-    // Beat 5: Drag to rotate the sky around the fixed Pole Star
-    if (beat.beatId === 'polestar' && dragStartRef.current) {
-      const dx = event.clientX - dragStartRef.current.x;
-      dragStartRef.current = { x: event.clientX, y: event.clientY };
-      interactionRef.current.skyRotation += dx * 0.0055;
-      if (Math.abs(interactionRef.current.skyRotation) > 0.2) {
-        setHasRotatedSky(true);
-      }
-    }
-  };
-
-  const onPointerUp = () => {
-    dragStartRef.current = null;
-    isHoldingRef.current = false;
-    isReachingSoundRef.current = false;
-  };
+  }, [beat.beatId, isDrawerOpen, reducedMotion, transitionToBeat]);
 
   const handleLeaveScene = () => {
     soundEngine.stopSceneAudio(0.4);
     onReturnToBoat();
   };
 
+  // Device-adapted gesture hint copy
+  const getHintCopy = (): string => {
+    switch (beat.beatId) {
+      case 'court':
+        return isCoarsePointer ? 'Swipe up to follow him' : 'Scroll to follow him';
+      case 'madhuvana':
+        return isCoarsePointer ? 'Drag to part the mist' : 'Scroll or drag to part the mist';
+      case 'narada':
+        return isCoarsePointer ? 'Press and hold to listen' : 'Press and hold, or scroll toward the sound';
+      case 'tapasya':
+        return isCoarsePointer ? 'Press and hold to stay still' : 'Hold pointer or Space to stay still';
+      case 'polestar':
+        return isCoarsePointer ? 'Drag to turn the night sky' : 'Drag to turn the sky around the fixed star';
+    }
+  };
+
   return (
     <div
-      className="relative w-screen h-dvh overflow-hidden bg-[#040814] text-[#f0e5ce] select-none touch-none"
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onPointerCancel={onPointerUp}
-      onPointerLeave={onPointerUp}
+      ref={containerRef}
+      className="relative w-screen h-dvh overflow-hidden bg-[#050915] text-[#f0e5ce] select-none touch-none overscroll-none"
+      style={{ touchAction: 'none', overscrollBehavior: 'none' }}
     >
-      {/* 1. Reusable 2.5D / GLB Interactive DepthScene */}
+      {/* 1. Layered 2.5D Interactive DepthScene */}
       {webglFailed ? (
         <div
           className="fixed inset-0 bg-[radial-gradient(ellipse_at_center,#10203a_0%,#050b16_68%,#02050c_100%)]"
@@ -321,17 +394,16 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
         />
       )}
 
-      {/* Soft cinematic vignette */}
-      <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_center,transparent_48%,rgba(2,5,12,0.7)_100%)]" />
+      {/* Subtle atmospheric vignette */}
+      <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_center,transparent_54%,rgba(2,5,12,0.58)_100%)]" />
 
-      {/* 2. Minimal Top Controls (Return to Boat, Temp Asset dev flag, Scriptural Sources, Audio toggles) */}
+      {/* 2. Minimal Top Controls */}
       <header className="relative z-30 flex items-center justify-between px-5 py-5 sm:px-9 sm:py-7">
         <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={handleLeaveScene}
-            onPointerDown={(e) => e.stopPropagation()}
-            className="inline-flex items-center gap-2 border border-[#e0c38c]/30 bg-[#060d1b]/55 px-3.5 py-2 text-[10px] uppercase tracking-[0.2em] text-[#e6d7ba] transition hover:border-[#f3e6cc] hover:text-white"
+            className="inline-flex items-center gap-2 border border-[#e0c38c]/30 bg-[#060d1b]/60 px-3.5 py-2 text-[10px] uppercase tracking-[0.2em] text-[#e6d7ba] transition hover:border-[#f3e6cc] hover:text-white"
           >
             <ArrowLeft size={13} strokeWidth={1.5} />
             <span>Return to Boat</span>
@@ -340,21 +412,18 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
           {usingTempAsset && (
             <span
               className="border border-amber-300/35 bg-[#0a1324]/70 px-2.5 py-1 font-mono text-[9px] uppercase tracking-[0.18em] text-amber-200/80"
-              title="Supply files in public/assets/dhruva/ (see ASSETS.md) to replace temporary silhouette"
+              title="Supply files in public/assets/dhruva/ (see ASSETS.md)"
             >
               TEMPORARY ASSET
             </span>
           )}
         </div>
 
-        <div
-          className="flex items-center gap-2"
-          onPointerDown={(e) => e.stopPropagation()}
-        >
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => setIsDrawerOpen(true)}
-            className="inline-flex items-center gap-1.5 border border-[#e0c38c]/30 bg-[#060d1b]/55 px-3 py-2 text-[10px] uppercase tracking-[0.18em] text-[#e6d7ba] transition hover:border-[#f3e6cc] hover:text-white"
+            className="inline-flex items-center gap-1.5 border border-[#e0c38c]/30 bg-[#060d1b]/60 px-3 py-2 text-[10px] uppercase tracking-[0.18em] text-[#e6d7ba] transition hover:border-[#f3e6cc] hover:text-white"
           >
             <BookOpen size={13} strokeWidth={1.5} />
             <span className="hidden sm:inline">Sources</span>
@@ -367,7 +436,7 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
             aria-label={audioState.musicEnabled ? 'Disable ambience' : 'Enable ambience'}
             className={`border px-2.5 py-2 transition ${
               audioState.musicEnabled && !audioState.muted
-                ? 'border-[#e0c38c]/35 bg-[#060d1b]/55 text-[#e8ca92]'
+                ? 'border-[#e0c38c]/35 bg-[#060d1b]/60 text-[#e8ca92]'
                 : 'border-white/15 bg-[#060d1b]/45 text-white/40'
             }`}
           >
@@ -381,7 +450,7 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
             aria-label={audioState.narrationEnabled ? 'Disable narration' : 'Enable narration'}
             className={`border px-2.5 py-2 transition ${
               audioState.narrationEnabled && !audioState.muted
-                ? 'border-[#e0c38c]/35 bg-[#060d1b]/55 text-[#e8ca92]'
+                ? 'border-[#e0c38c]/35 bg-[#060d1b]/60 text-[#e8ca92]'
                 : 'border-white/15 bg-[#060d1b]/45 text-white/40'
             }`}
           >
@@ -393,30 +462,54 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
             onClick={() => soundEngine.toggleMute()}
             title={audioState.muted ? 'Unmute all' : 'Mute all'}
             aria-label={audioState.muted ? 'Unmute all' : 'Mute all'}
-            className="border border-[#e0c38c]/30 bg-[#060d1b]/55 px-2.5 py-2 text-[#e6d7ba] transition hover:border-[#f3e6cc]"
+            className="border border-[#e0c38c]/30 bg-[#060d1b]/60 px-2.5 py-2 text-[#e6d7ba] transition hover:border-[#f3e6cc]"
           >
             {audioState.muted ? <VolumeX size={13} strokeWidth={1.5} /> : <Volume2 size={13} strokeWidth={1.5} />}
           </button>
         </div>
       </header>
 
-      {/* 3. Single Short Subtitle Line + Quiet Gesture Affordance (no cards, no Next/Prev) */}
-      <div className="pointer-events-none fixed inset-x-0 bottom-10 z-20 flex flex-col items-center px-6 text-center sm:bottom-12">
-        {/* Single subtitle line (<= 14 words), fading smoothly with each beat */}
+      {/* 3. Single Short Subtitle Line + Animated Ghost Gesture Cue + Non-Interactive Progress Marks */}
+      <div className="pointer-events-none fixed inset-x-0 bottom-9 z-20 flex flex-col items-center px-6 text-center sm:bottom-11">
+        {/* Single subtitle line (<= 14 words) */}
         <p
           aria-live="polite"
-          className={`max-w-xl font-cormorant text-lg italic tracking-wide text-[#f2e6cf] transition-opacity duration-700 sm:text-xl ${
+          className={`max-w-xl font-cormorant text-lg italic tracking-wide text-[#f4ead5] transition-opacity duration-700 sm:text-xl ${
             subtitleVisible ? 'opacity-95' : 'opacity-0'
           }`}
         >
           {beat.subtitle}
         </p>
 
-        {/* Quiet interaction whisper & subtle progress hairline */}
-        <p className="mt-4 text-[10px] uppercase tracking-[0.26em] text-[#cbbda4]/65">
-          {beat.interactionPrompt}
-        </p>
+        {/* Animated ghost swipe/scroll cue (shows on entry & after 5s idle, fades when interacting) */}
+        <div
+          className={`mt-4 flex flex-col items-center gap-1.5 transition-opacity duration-500 ${
+            showGhostHint ? 'opacity-85' : 'opacity-0'
+          }`}
+        >
+          {isCoarsePointer ? (
+            <ChevronUp
+              size={15}
+              strokeWidth={1.4}
+              className={`text-[#e6c993]/80 ${reducedMotion ? '' : 'animate-bounce'}`}
+              aria-hidden="true"
+            />
+          ) : (
+            <span
+              className="inline-flex h-5 w-3 items-start justify-center rounded-full border border-[#e6c993]/55 p-0.5"
+              aria-hidden="true"
+            >
+              <span
+                className={`h-1.5 w-1 rounded-full bg-[#e6c993]/85 ${reducedMotion ? '' : 'animate-bounce'}`}
+              />
+            </span>
+          )}
+          <p className="text-[10px] uppercase tracking-[0.24em] text-[#d9ccb3]/80">
+            {getHintCopy()}
+          </p>
+        </div>
 
+        {/* Subtle progress hairline (Beats 1-4) or Return to Boat (Beat 5) */}
         {beat.beatId !== 'polestar' ? (
           <div className="mt-3 h-px w-24 overflow-hidden bg-white/15">
             <div
@@ -426,15 +519,14 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
           </div>
         ) : (
           <div
-            className={`pointer-events-auto mt-5 transition-opacity duration-700 ${
-              hasRotatedSky || reducedMotion ? 'opacity-100' : 'opacity-55'
+            className={`pointer-events-auto mt-4 transition-opacity duration-700 ${
+              hasRotatedSky || reducedMotion ? 'opacity-100' : 'opacity-65'
             }`}
-            onPointerDown={(e) => e.stopPropagation()}
           >
             <button
               type="button"
               onClick={handleLeaveScene}
-              className="inline-flex items-center gap-2 border border-[#e6c993]/55 bg-[#060e1d]/65 px-6 py-2.5 font-cinzel text-[11px] uppercase tracking-[0.24em] text-[#f5ebd6] transition hover:border-[#f5ebd6] hover:bg-[#e6c993]/15"
+              className="inline-flex items-center gap-2 border border-[#e6c993]/55 bg-[#060e1d]/70 px-6 py-2.5 font-cinzel text-[11px] uppercase tracking-[0.24em] text-[#f5ebd6] transition hover:border-[#f5ebd6] hover:bg-[#e6c993]/15"
             >
               <Anchor size={13} strokeWidth={1.5} />
               <span>Return to Boat</span>
@@ -442,31 +534,27 @@ export const DhruvaCinematicExperience: React.FC<StorySceneProps> = ({
           </div>
         )}
 
-        {/* Quiet 5-beat dot indicator (allows gentle revisit without Next/Prev buttons) */}
+        {/* Five tiny non-interactive progress marks (pointer-events: none) */}
         <div
-          className="pointer-events-auto mt-5 flex items-center gap-2.5"
-          onPointerDown={(e) => e.stopPropagation()}
+          className="pointer-events-none mt-4 flex items-center gap-2"
+          aria-label={`Beat ${beatIndex + 1} of ${DHRUVA_CINEMATIC_STORY.scenes.length}`}
         >
           {DHRUVA_CINEMATIC_STORY.scenes.map((s, idx) => (
-            <button
+            <span
               key={s.id}
-              type="button"
-              onClick={() => advanceToBeat(idx)}
-              aria-label={s.stageName}
-              title={s.stageName}
-              className={`h-1.5 rounded-full transition-all duration-300 ${
+              className={`h-1 rounded-full transition-all duration-300 ${
                 idx === beatIndex
-                  ? 'w-5 bg-[#e6c993]'
+                  ? 'w-4 bg-[#e6c993]/90'
                   : idx < beatIndex
-                  ? 'w-1.5 bg-[#e6c993]/45'
-                  : 'w-1.5 bg-white/20 hover:bg-white/40'
+                  ? 'w-1 bg-[#e6c993]/40'
+                  : 'w-1 bg-white/20'
               }`}
             />
           ))}
         </div>
       </div>
 
-      {/* 4. Scriptural Sources Drawer — all verses, narration, references & source layers live here */}
+      {/* 4. Scriptural Sources Drawer */}
       <ScripturalDrawer
         isOpen={isDrawerOpen}
         onClose={() => setIsDrawerOpen(false)}

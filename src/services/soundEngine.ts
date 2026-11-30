@@ -767,6 +767,41 @@ class SoundEngine {
     osc.stop(now + 2.8);
   }
 
+  /** Soft footstep / cloth rustle cue as the visitor follows the child out in Beat 1. */
+  public playStepClothCue() {
+    if (this.isMuted || !this.musicEnabled || !this.unlocked) return;
+    this.initContext();
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+
+    const length = Math.floor(this.ctx.sampleRate * 0.22);
+    const buffer = this.ctx.createBuffer(1, length, this.ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i += 1) {
+      const env = Math.sin((i / length) * Math.PI);
+      data[i] = (Math.random() * 2 - 1) * env * 0.24;
+    }
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(520 + Math.random() * 140, now);
+    filter.Q.setValueAtTime(1.1, now);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.055, now + 0.04);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.21);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 0.23);
+  }
+
   /**
    * Plays an optional voice-over file from /audio/vo/<voId>.mp3 if present.
    * One narration at a time; cancels cleanly on beat change or scene exit.
