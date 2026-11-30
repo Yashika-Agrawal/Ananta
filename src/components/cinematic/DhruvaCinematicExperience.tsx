@@ -2,7 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { Scene3DEnvironment } from './Scene3DEnvironment';
 import { ScripturalDrawer } from './ScripturalDrawer';
 import { soundEngine } from '../../services/soundEngine';
-import { DHRUVA_CINEMATIC_STORY, CinematicScene } from '../../data/dhruvaExperience';
+import {
+  DHRUVA_CINEMATIC_STORY,
+  CinematicScene,
+  formatReferenceForDisplay,
+  formatVerseForDisplay,
+} from '../../data/dhruvaExperience';
 import { 
   ArrowLeft, 
   ArrowRight, 
@@ -44,15 +49,13 @@ export const DhruvaCinematicExperience: React.FC<DhruvaCinematicExperienceProps>
 
   const scene: CinematicScene = DHRUVA_CINEMATIC_STORY.scenes[currentSceneIndex];
 
-  // Auto-speak English narration when entering a new scene
+  // Reset scene-specific interactions when entering a new act (silent with subtitles; no browser SpeechSynthesis by default)
   useEffect(() => {
-    soundEngine.speakNarration(scene.narration);
-    // Reset scene-specific interactions
     setMistOpacity(1.0);
     setSyllablesChanted(0);
     setBreathHoldProgress(0);
     setIsHoldingBreath(false);
-  }, [currentSceneIndex, scene.narration]);
+  }, [currentSceneIndex]);
 
   // Breath hold timer effect for Act IV
   useEffect(() => {
@@ -116,7 +119,7 @@ export const DhruvaCinematicExperience: React.FC<DhruvaCinematicExperienceProps>
             className="flex items-center space-x-1.5 px-3 py-1.5 rounded-sm border border-gold-antique/30 bg-cosmos-midnight/80 backdrop-blur-md text-xs font-sans text-parchment-muted hover:text-gold-light hover:border-gold-antique transition-all"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Return to Cosmic Gateways</span>
+            <span>Return to Boat</span>
           </button>
 
           <div className="hidden md:flex flex-col">
@@ -161,7 +164,7 @@ export const DhruvaCinematicExperience: React.FC<DhruvaCinematicExperienceProps>
             {scene.devanagariTitle}
           </h1>
           <span className="text-[11px] font-sans text-parchment-muted">
-            {scene.scriptureReference}
+            {formatReferenceForDisplay(scene.scriptureReference, scene.verified)}
           </span>
         </div>
 
@@ -381,7 +384,7 @@ export const DhruvaCinematicExperience: React.FC<DhruvaCinematicExperienceProps>
               onClick={onBackToGateway}
               className="flex items-center space-x-2 px-5 py-2 rounded-sm bg-gradient-to-r from-gold-deep via-gold-antique to-bronze-warm text-cosmos-void font-cinzel font-bold text-xs tracking-wider uppercase shadow-gold-subtle hover:brightness-110 transition-all"
             >
-              <span>Complete Journey</span>
+              <span>Return to Boat</span>
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
           )}
@@ -394,8 +397,8 @@ export const DhruvaCinematicExperience: React.FC<DhruvaCinematicExperienceProps>
         onClose={() => setIsDrawerOpen(false)}
         title={DHRUVA_CINEMATIC_STORY.title}
         devanagariTitle={scene.stageName}
-        sanskritVerse={scene.sanskritVerse}
-        sourceText={scene.scriptureReference}
+        sanskritVerse={formatVerseForDisplay(scene.sanskritVerse, scene.verified)}
+        sourceText={formatReferenceForDisplay(scene.scriptureReference, scene.verified)}
         traditionalPurport="The spiritual determination of Dhruva Maharaj represents pure unalloyed resolve (Dridha-Sankalpa). Guided by the bona fide spiritual master Narada Muni, his five-month austerity transformed material hurt into transcendental surrender."
         philosophicalContext="Recorded in Canto 4 of the Srimad Bhagavatam and Book 1 of the Vishnu Purana. The story illustrates that supreme devotion requires sincerity of heart, which transcends age, status, and material qualification."
       />

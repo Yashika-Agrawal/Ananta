@@ -15,6 +15,8 @@ export interface ScriptureCitation {
   shlokaRange?: string;       // e.g. "4.8.1 - 4.12.54"
   sanskritVerseSnippet?: string; // Canonical verse anchor
   englishTranslationSnippet?: string;
+  verified: boolean;
+  sourceUrl?: string;
 }
 
 export interface NarrativeSection {
