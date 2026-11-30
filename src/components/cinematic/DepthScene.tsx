@@ -778,22 +778,13 @@ export const DepthScene: React.FC<DepthSceneProps> = ({
       for (const entry of layeredPlanes) {
         const factor = entry.depth - 0.5;
         const perspMatch = (BASE_CAM_Z - entry.zOffset) / BASE_CAM_Z;
-        let shiftX = factor * kWorld * px * perspMatch;
-        let shiftY = -factor * kWorld * 0.62 * py * perspMatch;
+        // Coordinated depth-weighted parallax: pointer/sway + subtle Beat 1 glide
+        // Keeps figure-layer aligned inside fg-canopy's root hollow while branches gently part
+        const glideBiasX = follow > 0 ? factor * 0.42 * follow * perspMatch : 0;
+        const glideBiasY = follow > 0 ? -factor * 0.08 * follow * perspMatch : 0;
 
-        // Beat 1: front tree canopy slides past deliberately as visitor follows the child
-        if (entry.isCanopy && follow > 0) {
-          shiftX += follow * 1.35;
-          shiftY -= follow * 0.14;
-          const canopyScaleBoost = 1 + follow * 0.08;
-          entry.mesh.scale.set(
-            planeWorldW * perspMatch * canopyScaleBoost,
-            planeWorldH * perspMatch * canopyScaleBoost,
-            1,
-          );
-        } else if (entry.isCanopy) {
-          entry.mesh.scale.set(planeWorldW * perspMatch, planeWorldH * perspMatch, 1);
-        }
+        const shiftX = factor * kWorld * px * perspMatch + glideBiasX;
+        const shiftY = -factor * kWorld * 0.62 * py * perspMatch + glideBiasY;
 
         entry.mesh.position.x = shiftX;
         entry.mesh.position.y = shiftY;
@@ -807,6 +798,7 @@ export const DepthScene: React.FC<DepthSceneProps> = ({
           islandShiftY = shiftY;
         }
         if (entry.isCanopy) {
+          entry.mesh.scale.set(planeWorldW * perspMatch, planeWorldH * perspMatch, 1);
           canopyShiftX = shiftX;
           canopyShiftY = shiftY;
         }
@@ -850,9 +842,8 @@ export const DepthScene: React.FC<DepthSceneProps> = ({
       // Diya flame flicker + warm point light aligned to fg-canopy
       if (usingLayeredStack) {
         const canopyPersp = (BASE_CAM_Z - 0.18) / BASE_CAM_Z;
-        const canopyScaleBoost = 1 + follow * 0.08;
-        const diyaX = (DIYA_NORMALIZED[0] - 0.5) * planeWorldW * canopyPersp * canopyScaleBoost + canopyShiftX;
-        const diyaY = (0.5 - DIYA_NORMALIZED[1]) * planeWorldH * canopyPersp * canopyScaleBoost + canopyShiftY;
+        const diyaX = (DIYA_NORMALIZED[0] - 0.5) * planeWorldW * canopyPersp + canopyShiftX;
+        const diyaY = (0.5 - DIYA_NORMALIZED[1]) * planeWorldH * canopyPersp + canopyShiftY;
         const flicker = slow
           ? 1
           : 0.88 +
@@ -965,13 +956,15 @@ export const DepthScene: React.FC<DepthSceneProps> = ({
         r.mat.opacity = 0.34 * (1 - p);
       }
 
-      // Camera framing: Beat 1 smooth inward dolly (stays centered so plate edges never show);
+      // Camera framing: Beat 1 gentle inward glide (0.35 units, continuous into Beat 2 with no zoom pulse);
       // Beat 4 push-in; Beat 5 gentle tilt toward Pole Star
       let targetCamZ = BASE_CAM_Z;
       let targetCamX = 0;
       let targetCamY = 0;
       if (beat === 'court') {
-        targetCamZ = BASE_CAM_Z - follow * 1.35;
+        targetCamZ = BASE_CAM_Z - follow * 0.35;
+      } else if (beat === 'madhuvana') {
+        targetCamZ = BASE_CAM_Z - 0.35;
       } else if (beat === 'tapasya') {
         targetCamZ = BASE_CAM_Z - state.stillnessProgress * 0.85;
       } else if (beat === 'polestar') {
